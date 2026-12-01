@@ -58,6 +58,12 @@ UBO_PROCEDURAL_RE = re.compile(
     re.I,
 )
 ALLOWED_COSMETIC_SEPARATORS = frozenset({"##", "#@#", "#?#", "#$#", "#@$#"})
+# AdGuard/uBO-only separators. `#?@#` is excluded: it is governed by the
+# reject_ubo_extended_exceptions policy switch, not by this set.
+ENGINE_ONLY_SEPARATORS = frozenset(
+    sep for sep in COSMETIC_MARKERS
+    if sep not in ALLOWED_COSMETIC_SEPARATORS and sep != "#?@#"
+)
 # Option names that take no `=value`. Precomputed: the option loops run once
 # per option of every network rule, and the union used to be rebuilt each time.
 PLAIN_OPTION_NAMES = frozenset(TYPE_OPTIONS | EXCEPTION_ONLY_OPTIONS | SIMPLE_OPTIONS)
@@ -646,13 +652,9 @@ def _normalize_line(line: str, limit: int, policy: dict[str, bool], trusted_abp_
         return None, classification, None
     if classification.kind == "cosmetic":
         return normalize_cosmetic(line, policy, classification.separator), classification, None
-    # A terminal, unescaped `$` is an empty option section, not a valid
-    # pattern. Well-formed regex filters end in `/`, so no accepted rule
-    # legitimately ends with `$`; the old `/`-prefix exemption admitted
-    # rules like `/foo$` as literal patterns containing `$`.
-    if _has_unescaped_terminal_dollar(line):
-        _, reason = _normalize_network_with_reason(line, policy, parsed)
-        return None, classification, reason or "invalid-network-rule"
+    # A terminal, unescaped `$` is an empty option section, not a valid pattern.
+    # `_normalize_network_with_reason` already rejects it (its first check fires
+    # on that `$`), so no separate terminal-dollar branch is needed here.
     normalized, reason = _normalize_network_with_reason(line, policy, parsed)
     return normalized, classification, reason
 
@@ -737,17 +739,13 @@ def _rejection_reason(line, limit, policy, trusted_abp_features, c) -> str:
     if c.kind == "cosmetic" and policy["reject_ubo_procedural"] and UBO_PROCEDURAL_RE.search(line):
         return "ubo-only-syntax"
     if c.kind == "cosmetic":
-        # `#?@#` is policy-allowed when reject_ubo_extended_exceptions is off;
-        # it must not mask the real rejection reason with "engine-specific-syntax".
-        engine_only = [
-            sep for sep in COSMETIC_MARKERS
-            if sep not in ALLOWED_COSMETIC_SEPARATORS
-            and sep != "#?@#"
-            and sep in line
-        ]
-        if engine_only:
-            return "engine-specific-syntax"
+        # Judge the leftmost separator, the one classify() used. A substring
+        # test would also fire on marker text inside a selector body, such as
+        # `example.com##div[data-x="#%#"] {`, and misreport an ordinary
+        # invalid rule as engine-specific.
         separator = cosmetic_separator(line, c)
+        if separator in ENGINE_ONLY_SEPARATORS:
+            return "engine-specific-syntax"
         if separator == "#$#":
             if not line[:line.find("#$#")].strip():
                 return "snippet-domain-required"

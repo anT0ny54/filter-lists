@@ -16,7 +16,7 @@ from config import (
     DEFAULT_SOURCE_QUALITY, load_rule_policy, sha256_file,
 )
 from normalize import default_max_rule_length, normalize_rule_with_reason
-from health import build_source_reputation, default_outcomes_path, record_outcomes
+from health import build_source_reputation, default_outcomes_path, load_outcomes, record_outcomes
 from policy import PROFILE_NAME
 
 SCHEMA_VERSION = 5
@@ -283,13 +283,17 @@ def write_report(path: Path, *, source_stats: dict, rule_stats: dict, elapsed_se
     history_dir = history_dir or path.parent / "history"
     outcomes_path = outcomes_path or default_outcomes_path(history_dir)
     generated_at = datetime.now(timezone.utc).isoformat()
+    # Read the outcome history once: the reputation below and the record
+    # written after the report both need it, and each read used to parse the
+    # outcomes file (and bootstrap from history on a first run) separately.
+    outcome_runs = load_outcomes(outcomes_path, history_dir)
     # Outcome history keeps every URL ever seen, so a since-disabled source
     # (AdGuard Annoyances) would still be listed. Report reputation only for
     # the sources of this run; its history is retained if it is re-enabled.
     current_urls = {item.get("url") for item in results}
     reputation = {
         url: value
-        for url, value in build_source_reputation(history_dir, results, outcomes_path=outcomes_path, generated_at=generated_at).items()
+        for url, value in build_source_reputation(history_dir, results, outcomes_path=outcomes_path, generated_at=generated_at, runs=outcome_runs).items()
         if url in current_urls
     }
     payload = {
@@ -317,6 +321,6 @@ def write_report(path: Path, *, source_stats: dict, rule_stats: dict, elapsed_se
     # reputation history. This is separate from reports/history/, which only
     # ever holds successful anomaly baselines. Recorded after the reputation
     # above was computed so the current run is not counted twice.
-    record_outcomes(outcomes_path, history_dir=history_dir, generated_at=generated_at, status=status, build_id=build_id, results=results)
+    record_outcomes(outcomes_path, history_dir=history_dir, generated_at=generated_at, status=status, build_id=build_id, results=results, runs=outcome_runs)
     # Returned so callers can use the payload without re-reading the file.
     return payload

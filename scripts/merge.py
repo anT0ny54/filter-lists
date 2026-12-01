@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import (  # noqa: E402
     BUILDER_VERSION, CUSTOM_RULES, ROOT, build_identity, config_fingerprint,
-    load_config, source_manifest_sha256,
+    load_config, sha256_file, source_manifest_sha256,
 )
 from fetch import collect_sources  # noqa: E402
 from health import default_outcomes_path, history_reports, set_outcome_status, timestamp_sort_key  # noqa: E402
@@ -338,7 +338,7 @@ def main() -> int:
         )
         source_stats["required"] = [s.url for s in config.sources if s.required]
         source_metadata = {s.url: {"name": s.name, "category": s.category, "priority": s.priority, "required": s.required, "trusted_abp_features": s.trusted_abp_features} for s in config.sources}
-        provenance = {"source_manifest_sha256": source_manifest_sha256(config), "source_registry": "sources.yaml", "source_registry_sha256": hashlib.sha256((ROOT / "sources.yaml").read_bytes()).hexdigest(), "builder": f"Filter-Lists v{BUILDER_VERSION}", "policy_sha256": hashlib.sha256((ROOT / "policies.yaml").read_bytes()).hexdigest()}
+        provenance = {"source_manifest_sha256": source_manifest_sha256(config), "source_registry": "sources.yaml", "source_registry_sha256": sha256_file(ROOT / "sources.yaml"), "builder": f"Filter-Lists v{BUILDER_VERSION}", "policy_sha256": sha256_file(ROOT / "policies.yaml")}
         failed_root_urls = {x["url"] for x in source_stats.get("results", []) if x.get("status") == "failed" and x.get("depth") == 0}
         source_stats["required_failed"] = [u for u in source_stats["required"] if u in failed_root_urls]
         raw_success_ratio = source_stats["root_successful"] / source_stats["root_requested"] if source_stats["root_requested"] else 0.0

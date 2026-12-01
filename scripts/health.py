@@ -202,6 +202,7 @@ def record_outcomes(
     status: str,
     build_id: str,
     results: list[dict],
+    runs: list[dict] | None = None,
 ) -> None:
     """Append this run's per-source outcomes (successful or failed) atomically.
 
@@ -210,9 +211,10 @@ def record_outcomes(
     one per rerun. The per-source outcome is the AND of the day's runs (a
     failure is never hidden by a later same-day success) and the entry keeps
     the newest run's identity, so set_outcome_status() can still find it by
-    the report's generated_at.
+    the report's generated_at. `runs` may carry outcomes already loaded for
+    this build (see load_outcomes); it is not modified.
     """
-    runs = load_outcomes(outcomes_path, history_dir)
+    runs = list(load_outcomes(outcomes_path, history_dir) if runs is None else runs)
     runs.append(_entry(generated_at, status, build_id, results))
     # Also normalize pre-existing files written before daily compaction was
     # introduced. This prevents old same-day duplicates from consuming the
@@ -256,16 +258,20 @@ def build_source_reputation(
     history_limit: int = 30,
     outcomes_path: Path | None = None,
     generated_at: str | None = None,
+    runs: list[dict] | None = None,
 ) -> dict:
     """Return per-URL rolling reliability (one observation per source per UTC day).
 
     Inputs are the stored run outcomes (successful and failed runs; seeded from
     successful reports when no outcomes file exists yet) plus the current run.
     `history_limit` is the number of most recent days considered per source.
+    `runs` may carry outcomes already loaded for this build; it is not modified.
     """
-    if outcomes_path is None:
-        outcomes_path = default_outcomes_path(history_dir)
-    runs = load_outcomes(outcomes_path, history_dir)
+    if runs is None:
+        if outcomes_path is None:
+            outcomes_path = default_outcomes_path(history_dir)
+        runs = load_outcomes(outcomes_path, history_dir)
+    runs = list(runs)
     now = generated_at or datetime.now(timezone.utc).isoformat()
     runs.append(_entry(now, "current", "", current_results))
     runs.sort(key=_run_sort_key)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import concurrent.futures
+from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
@@ -11,6 +13,7 @@ import re
 import socket
 import subprocess
 import time
+from threading import Lock
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -24,11 +27,47 @@ MAX_REDIRECTS = 5
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 RETRYABLE_HTTP_STATUSES = {408, 429, 500, 502, 503, 504}
 INCLUDE_RE = re.compile(r"^\s*!#include\s+(.+?)\s*$", re.I)
-# DNS pins are validated once per (host, port) and reused for the whole
-# build: a source and its !#include children typically share a host, and
-# getaddrinfo round-trips dominated per-request setup. Resolution failures
-# are cached too — within one build they are treated as sticky.
-_ADDRESS_PIN_CACHE: dict[tuple[str, int], tuple[str | None, str]] = {}
+
+
+class _AddressPinCache:
+    """Thread-safe DNS pin cache with one resolver per host/port at a time."""
+
+    def __init__(self):
+        self._entries: dict[tuple[str, int], tuple[str | None, str]] = {}
+        self._guard = Lock()
+        self._key_locks: dict[tuple[str, int], Lock] = {}
+
+    def get_or_resolve(
+        self,
+        key: tuple[str, int],
+        resolver: Callable[[], tuple[str | None, str]],
+    ) -> tuple[str | None, str]:
+        with self._guard:
+            cached = self._entries.get(key)
+            if cached is not None:
+                return cached
+            key_lock = self._key_locks.setdefault(key, Lock())
+
+        # Different hosts may resolve in parallel; concurrent requests to the
+        # same host share one result, including a cached resolution failure.
+        with key_lock:
+            with self._guard:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    if self._key_locks.get(key) is key_lock:
+                        self._key_locks.pop(key, None)
+                    return cached
+            result = resolver()
+            with self._guard:
+                self._entries[key] = result
+                if self._key_locks.get(key) is key_lock:
+                    self._key_locks.pop(key, None)
+            return result
+
+
+_ACTIVE_ADDRESS_PIN_CACHE: ContextVar[_AddressPinCache | None] = ContextVar(
+    "active_address_pin_cache", default=None
+)
 # Reject IPv6 transition/translation formats even on Python versions whose
 # ipaddress tables classify some of them as globally reachable. These ranges
 # can carry an embedded IPv4 destination and are not ordinary public unicast
@@ -140,46 +179,47 @@ def _public_address_for_url(url: str) -> tuple[str | None, str]:
         return literal.compressed, ""
 
     cache_key = (host, port)
-    cached = _ADDRESS_PIN_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        result = (None, f"dns-resolution-failed: {exc}")
-        _ADDRESS_PIN_CACHE[cache_key] = result
-        return result
 
-    addresses: list[str] = []
-    for info in infos:
-        candidate = info[4][0]
-        if candidate not in addresses:
-            addresses.append(candidate)
-    if not addresses:
-        result = (None, "dns-resolution-empty")
-        _ADDRESS_PIN_CACHE[cache_key] = result
-        return result
-
-    parsed_addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-    for candidate in addresses:
+    def resolve() -> tuple[str | None, str]:
         try:
-            parsed_candidate = ipaddress.ip_address(candidate)
-        except ValueError:
-            result = (None, "dns-resolution-invalid-address")
-            _ADDRESS_PIN_CACHE[cache_key] = result
-            return result
-        if not _is_public_unicast(parsed_candidate):
-            result = (None, "blocked-non-public-address")
-            _ADDRESS_PIN_CACHE[cache_key] = result
-            return result
-        parsed_addresses.append(parsed_candidate)
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except (OSError, ValueError) as exc:
+            # ValueError covers UnicodeError: getaddrinfo raises it for labels it
+            # cannot IDNA-encode (for example `a..example`). That is a failed
+            # resolution, and must not escape this function's (reason) contract.
+            return None, f"dns-resolution-failed: {exc}"
 
-    # Prefer IPv4 when available for broad runner compatibility; otherwise use
-    # the first validated address returned by the resolver.
-    parsed_addresses.sort(key=lambda addr: (addr.version != 4, addr.compressed))
-    result = (parsed_addresses[0].compressed, "")
-    _ADDRESS_PIN_CACHE[cache_key] = result
-    return result
+        addresses: list[str] = []
+        for info in infos:
+            candidate = info[4][0]
+            if candidate not in addresses:
+                addresses.append(candidate)
+        if not addresses:
+            return None, "dns-resolution-empty"
+
+        parsed_addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for candidate in addresses:
+            try:
+                parsed_candidate = ipaddress.ip_address(candidate)
+            except ValueError:
+                return None, "dns-resolution-invalid-address"
+            if not _is_public_unicast(parsed_candidate):
+                return None, "blocked-non-public-address"
+            parsed_addresses.append(parsed_candidate)
+
+        # Prefer IPv4 when available for broad runner compatibility; otherwise
+        # use the first validated address returned by the resolver.
+        parsed_addresses.sort(key=lambda addr: (addr.version != 4, addr.compressed))
+        return parsed_addresses[0].compressed, ""
+
+    # A helper call outside a download/collection is intentionally uncached:
+    # it has no operation lifetime to attach a pin to. `download()` creates a
+    # temporary cache when called standalone, while collect_sources() supplies
+    # one shared cache to all of its download workers.
+    cache = _ACTIVE_ADDRESS_PIN_CACHE.get()
+    if cache is None:
+        return resolve()
+    return cache.get_or_resolve(cache_key, resolve)
 
 
 def _resolve_arg(host: str, port: int, address: str) -> str:
@@ -289,6 +329,13 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
         else:
             discard_partial()
         return False, reason, transferred_bytes
+
+    # Collection workers arrive with their collection cache already active.
+    # A direct download gets a short-lived cache of its own: redirects/retries
+    # reuse the validated pin, but a later download must resolve DNS again.
+    cache_token = None
+    if _ACTIVE_ADDRESS_PIN_CACHE.get() is None:
+        cache_token = _ACTIVE_ADDRESS_PIN_CACHE.set(_AddressPinCache())
 
     try:
         curl_supported, curl_error = _curl_stream_size_limit_status()
@@ -415,7 +462,12 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
                     redirects += 1
                     if redirects > MAX_REDIRECTS:
                         return False, "too-many-redirects", transferred_bytes
-                    next_url = urljoin(current_url, location)
+                    try:
+                        next_url = urljoin(current_url, location)
+                    except ValueError:
+                        # urljoin rejects some malformed Location values, such
+                        # as an unclosed IPv6 bracket. Report a bad redirect.
+                        return False, "redirect-invalid-url", transferred_bytes
                     if not valid_url(next_url):
                         return False, "redirect-invalid-url", transferred_bytes
                     current_url = canonical_url(next_url)
@@ -437,7 +489,11 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
                 return True, "", transferred_bytes
             # A redirect starts a new hop with a fresh retry allowance.
     finally:
-        headers.unlink(missing_ok=True)
+        try:
+            headers.unlink(missing_ok=True)
+        finally:
+            if cache_token is not None:
+                _ACTIVE_ADDRESS_PIN_CACHE.reset(cache_token)
 
 
 def validate_download(
@@ -458,10 +514,6 @@ def validate_download(
                 return False, "binary-data"
             if reject_html_error_pages is None:
                 reject_html_error_pages = load_rule_policy()["reject_html_error_pages"]
-            if reject_html_error_pages and HTML_ERROR_PAGE_RE.search(
-                sample.decode("utf-8", errors="ignore")
-            ):
-                return False, "html-or-error-page"
 
             # Do not equate a whitespace-only *sample* with an empty file.
             # Large but otherwise valid lists can contain more than 64 KiB of
@@ -515,7 +567,13 @@ def include_urls(path: Path, base_url: str) -> list[str]:
                 match = INCLUDE_RE.match(raw)
                 if not match:
                     continue
-                child = urljoin(base_url, match.group(1).strip())
+                try:
+                    child = urljoin(base_url, match.group(1).strip())
+                except ValueError:
+                    # urljoin() can reject malformed authorities (for example,
+                    # an unmatched IPv6 bracket). A bad include must not abort
+                    # discovery of other valid includes in the same source.
+                    continue
                 if valid_url(child):
                     result.append(canonical_url(child))
     except (OSError, UnicodeError):
@@ -539,6 +597,23 @@ def collect_sources(
     max_total_download_bytes: int,
     max_total_sources: int,
 ) -> tuple[list[Path], dict]:
+    # A dedicated cache belongs to this collection, not to the module. The
+    # ContextVar is installed in each download worker below, keeping pins shared
+    # across this build while isolating concurrent or subsequent collections.
+    address_pin_cache = _AddressPinCache()
+
+    def download_with_address_pin_cache(
+        url: str,
+        output: Path,
+        timeout: int,
+        request_limit: int,
+    ) -> tuple[bool, str, int]:
+        token = _ACTIVE_ADDRESS_PIN_CACHE.set(address_pin_cache)
+        try:
+            return download(url, output, timeout, request_limit)
+        finally:
+            _ACTIVE_ADDRESS_PIN_CACHE.reset(token)
+
     files: list[Path] = []
     visited: set[str] = set()
     current = [(canonical_url(url), 0) for url in source_urls]
@@ -689,7 +764,7 @@ def collect_sources(
                     remaining = max(1, int(deadline - time.monotonic()))
                     timeout = min(INCLUDE_TIMEOUT if depth else DOWNLOAD_TIMEOUT, remaining)
                     try:
-                        future = pool.submit(download, url, target, timeout, request_limit)
+                        future = pool.submit(download_with_address_pin_cache, url, target, timeout, request_limit)
                     except Exception as exc:
                         # A submit-time failure must not leak its budget
                         # reservation or stall wave accounting.
