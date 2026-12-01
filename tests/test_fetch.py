@@ -55,27 +55,48 @@ class FetchSecurityTests(unittest.TestCase):
             ("orchid-v6.test", fetch.socket.AF_INET6, ("2001:20::1", 80, 0, 0)),
         )
         for host, family, sockaddr in cases:
-            cache_key = (host, 80)
-            fetch._ADDRESS_PIN_CACHE.pop(cache_key, None)
-            try:
-                with self.subTest(host=host), patch.object(
-                    fetch.socket, "getaddrinfo",
-                    return_value=[(family, fetch.socket.SOCK_STREAM, 6, "", sockaddr)],
-                ):
-                    address, reason = fetch._public_address_for_url(f"http://{host}/list.txt")
-                self.assertIsNone(address)
-                self.assertEqual(reason, "blocked-non-public-address")
-            finally:
-                fetch._ADDRESS_PIN_CACHE.pop(cache_key, None)
+            with self.subTest(host=host), patch.object(
+                fetch.socket, "getaddrinfo",
+                return_value=[(family, fetch.socket.SOCK_STREAM, 6, "", sockaddr)],
+            ):
+                address, reason = fetch._public_address_for_url(f"http://{host}/list.txt")
+            self.assertIsNone(address)
+            self.assertEqual(reason, "blocked-non-public-address")
 
-    def test_validate_download_reads_only_sample(self):
+    def test_validate_download_streams_large_file_in_bounded_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "large.txt"
-            path.write_bytes(b"||example.com^\n" + (b"x" * (256 * 1024)))
-            with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
-                ok, reason = validate_download(path, 1024 * 1024)
+            path.write_bytes(b"||example.com^\n" + (b"x" * (2 * 1024 * 1024)))
+            read_sizes = []
+            original_open = Path.open
+
+            class TrackingReader:
+                def __init__(self, handle):
+                    self.handle = handle
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    self.handle.close()
+                    return False
+
+                def read(self, size=-1):
+                    read_sizes.append(size)
+                    return self.handle.read(size)
+
+            def tracking_open(candidate, *args, **kwargs):
+                handle = original_open(candidate, *args, **kwargs)
+                return TrackingReader(handle) if candidate == path else handle
+
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")), \
+                    patch.object(Path, "open", new=tracking_open):
+                ok, reason = validate_download(path, 3 * 1024 * 1024)
+
         self.assertTrue(ok)
         self.assertEqual(reason, "")
+        self.assertGreaterEqual(len(read_sizes), 3)
+        self.assertTrue(all(0 < size <= 1024 * 1024 for size in read_sizes), read_sizes)
 
     def test_mixed_public_private_dns_answer_is_blocked(self):
         with patch.object(fetch.socket, "getaddrinfo", return_value=[
@@ -150,16 +171,12 @@ class FetchSecurityTests(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_dns_resolution_preserves_an_explicit_zero_port(self):
-        fetch._ADDRESS_PIN_CACHE.pop(("example.test", 0), None)
-        try:
-            with patch.object(fetch.socket, "getaddrinfo", return_value=[
-                (fetch.socket.AF_INET, fetch.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
-            ]) as resolver:
-                address, reason = fetch._public_address_for_url("http://example.test:0/list.txt")
-            self.assertEqual((address, reason), ("93.184.216.34", ""))
-            resolver.assert_called_once_with("example.test", 0, type=fetch.socket.SOCK_STREAM)
-        finally:
-            fetch._ADDRESS_PIN_CACHE.pop(("example.test", 0), None)
+        with patch.object(fetch.socket, "getaddrinfo", return_value=[
+            (fetch.socket.AF_INET, fetch.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+        ]) as resolver:
+            address, reason = fetch._public_address_for_url("http://example.test:0/list.txt")
+        self.assertEqual((address, reason), ("93.184.216.34", ""))
+        resolver.assert_called_once_with("example.test", 0, type=fetch.socket.SOCK_STREAM)
 
     @unittest.skipUnless(curl_stream_limits_available(), "curl >= 8.4.0 required for transfer-limit integration tests")
     def test_download_preserves_an_explicit_zero_port_in_dns_pin(self):
@@ -509,6 +526,19 @@ class FetchTests(unittest.TestCase):
 
     def test_nested_include_is_resolved(self):
         self.assertEqual(include_urls(self.root / "main.txt", self.base + "/main.txt"), [self.base + "/child.txt"])
+
+    def test_malformed_include_url_is_skipped_without_losing_valid_includes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "malformed-include.txt"
+            source.write_text(
+                "!#include http://[bad/x\n"
+                "!#include child.txt\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                include_urls(source, "https://example.com/lists/parent.txt"),
+                ["https://example.com/lists/child.txt"],
+            )
 
     def test_include_after_whitespace_and_bom_is_resolved(self):
         with tempfile.TemporaryDirectory() as tmp:

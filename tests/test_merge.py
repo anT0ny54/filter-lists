@@ -1,6 +1,6 @@
 import functools
 import http.server
-import importlib.util
+import importlib
 import json
 import tempfile
 import threading
@@ -9,15 +9,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from _helpers import load_script, setup_merge_root  # noqa: E402
+from _helpers import (  # noqa: E402
+    curl_stream_limits_available,
+    load_script,
+    setup_merge_root,
+)
 
 merge = load_script("merge.py", "merge")
 fetch = importlib.import_module("fetch")
 from config import DEFAULT_SOURCE_QUALITY  # noqa: E402
 from normalize import normalize_rule  # noqa: E402
-
-
-from _helpers import curl_stream_limits_available
 
 
 class ABPStrictTests(unittest.TestCase):

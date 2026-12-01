@@ -3,10 +3,12 @@
 Each class pins one defect that was reproduced against the previous code.
 """
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import random
 import tempfile
 import time
+from threading import Barrier, Lock
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -294,11 +296,11 @@ class RestrictedFeatureScopeTests(unittest.TestCase):
 
 
 class DnsPinCacheTests(unittest.TestCase):
-    """Validated getaddrinfo pins are cached per (host, port) for the build."""
+    """Validated getaddrinfo pins are cached per active download/collection."""
 
     def setUp(self):
-        fetch._ADDRESS_PIN_CACHE.clear()
-        self.addCleanup(fetch._ADDRESS_PIN_CACHE.clear)
+        self.cache_token = fetch._ACTIVE_ADDRESS_PIN_CACHE.set(fetch._AddressPinCache())
+        self.addCleanup(fetch._ACTIVE_ADDRESS_PIN_CACHE.reset, self.cache_token)
 
     def _fake_infos(self):
         import socket as _socket
@@ -326,6 +328,215 @@ class DnsPinCacheTests(unittest.TestCase):
         self.assertTrue(first[1].startswith("dns-resolution-failed"))
         self.assertEqual(second, first)
         self.assertEqual(resolver.call_count, 1)
+
+    def test_unscoped_helper_lookups_do_not_reuse_dns_pins(self):
+        token = fetch._ACTIVE_ADDRESS_PIN_CACHE.set(None)
+        try:
+            addresses = ["93.184.216.34", "93.184.216.35"]
+
+            def fake_getaddrinfo(host, port, *, type):
+                address = addresses.pop(0)
+                return [(fetch.socket.AF_INET, type, fetch.socket.IPPROTO_TCP, "", (address, port))]
+
+            with mock.patch.object(fetch.socket, "getaddrinfo", side_effect=fake_getaddrinfo) as resolver:
+                first = fetch._public_address_for_url("https://pin-cache-unscoped.example/one")
+                second = fetch._public_address_for_url("https://pin-cache-unscoped.example/two")
+        finally:
+            fetch._ACTIVE_ADDRESS_PIN_CACHE.reset(token)
+
+        self.assertEqual(first, ("93.184.216.34", ""))
+        self.assertEqual(second, ("93.184.216.35", ""))
+        self.assertEqual(resolver.call_count, 2)
+
+    def test_standalone_download_cache_lasts_for_one_download_only(self):
+        import socket
+
+        token = fetch._ACTIVE_ADDRESS_PIN_CACHE.set(None)
+        try:
+            resolved = []
+            commands = []
+            addresses = ["93.184.216.34", "93.184.216.35"]
+            body = b"||example.com^\n! enough padding for validation\n"
+
+            def fake_getaddrinfo(host, port, *, type):
+                address = addresses[len(resolved)]
+                resolved.append(address)
+                return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (address, port))]
+
+            def fake_run(command, **_kwargs):
+                commands.append(command)
+                if len(commands) % 2:
+                    Path(command[command.index("--output") + 1]).write_bytes(b"")
+                    headers = Path(command[command.index("--dump-header") + 1])
+                    headers.write_text(
+                        "HTTP/1.1 302 Found\r\nLocation: https://pin-cache-download.example/final\r\n\r\n",
+                        encoding="iso-8859-1",
+                    )
+                    return type("Proc", (), {"returncode": 0, "stdout": "302 0", "stderr": ""})()
+                output = Path(command[command.index("--output") + 1])
+                output.write_bytes(body)
+                headers = Path(command[command.index("--dump-header") + 1])
+                headers.write_text("HTTP/1.1 200 OK\r\n\r\n", encoding="iso-8859-1")
+                return type("Proc", (), {"returncode": 0, "stdout": f"200 {len(body)}", "stderr": ""})()
+
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(fetch, "_curl_stream_size_limit_status", return_value=(True, "")), \
+                    mock.patch.object(fetch.socket, "getaddrinfo", side_effect=fake_getaddrinfo) as resolver, \
+                    mock.patch.object(fetch.subprocess, "run", side_effect=fake_run):
+                for index in range(2):
+                    ok, reason, _ = fetch.download(
+                        "https://pin-cache-download.example/start",
+                        Path(tmp) / f"download-{index}.txt",
+                        10,
+                        1024,
+                    )
+                    self.assertTrue(ok, reason)
+        finally:
+            fetch._ACTIVE_ADDRESS_PIN_CACHE.reset(token)
+
+        self.assertEqual(resolver.call_count, 2)
+        pinned = [command[command.index("--resolve") + 1] for command in commands]
+        self.assertEqual(pinned[0], pinned[1])
+        self.assertEqual(pinned[2], pinned[3])
+        self.assertNotEqual(pinned[0], pinned[2])
+
+    def test_new_collection_revalidates_dns_pins(self):
+        import socket
+
+        resolved = []
+        observed = []
+        addresses = ["93.184.216.34", "93.184.216.35"]
+
+        def fake_getaddrinfo(host, port, *, type):
+            address = addresses[len(resolved)]
+            resolved.append(address)
+            return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (address, port))]
+
+        def fake_download(url, output, timeout, max_download_bytes):
+            address, error = fetch._public_address_for_url(url)
+            self.assertFalse(error)
+            observed.append(address)
+            output.write_text("||example.com^\n! padding for validation\n", encoding="utf-8")
+            return True, "", output.stat().st_size
+
+        with mock.patch.object(fetch.socket, "getaddrinfo", side_effect=fake_getaddrinfo) as resolver:
+            with mock.patch.object(fetch, "download", side_effect=fake_download):
+                for _ in range(2):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        fetch.collect_sources(
+                            ["https://pin-cache-refresh.example/list.txt"],
+                            Path(tmp),
+                            time.monotonic(),
+                            1,
+                            lambda _: None,
+                            total_timeout=10,
+                            max_include_depth=0,
+                            max_download_bytes=1024,
+                            max_total_download_bytes=2048,
+                            max_total_sources=10,
+                        )
+
+        self.assertEqual(resolver.call_count, 2)
+        self.assertEqual(observed, addresses)
+
+    def test_overlapping_collections_keep_independent_dns_pins(self):
+        import socket
+
+        addresses = ["93.184.216.34", "93.184.216.35"]
+        resolved = []
+        observed = []
+        result_lock = Lock()
+        first_lookup_barrier = Barrier(2)
+
+        def fake_getaddrinfo(host, port, *, type):
+            with result_lock:
+                address = addresses[len(resolved)]
+                resolved.append(address)
+            return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (address, port))]
+
+        def fake_download(url, output, timeout, max_download_bytes):
+            first, error = fetch._public_address_for_url(url)
+            self.assertFalse(error)
+            first_lookup_barrier.wait(timeout=10)
+            second, error = fetch._public_address_for_url(url)
+            self.assertFalse(error)
+            with result_lock:
+                observed.append((first, second))
+            output.write_text("||example.com^\n! padding for validation\n", encoding="utf-8")
+            return True, "", output.stat().st_size
+
+        def collect(tmp):
+            return fetch.collect_sources(
+                ["https://pin-cache-overlap.example/list.txt"],
+                Path(tmp),
+                time.monotonic(),
+                1,
+                lambda _: None,
+                total_timeout=10,
+                max_include_depth=0,
+                max_download_bytes=1024,
+                max_total_download_bytes=2048,
+                max_total_sources=10,
+            )
+
+        with tempfile.TemporaryDirectory() as first_tmp, tempfile.TemporaryDirectory() as second_tmp:
+            with mock.patch.object(fetch.socket, "getaddrinfo", side_effect=fake_getaddrinfo) as resolver:
+                with mock.patch.object(fetch, "download", side_effect=fake_download):
+                    with ThreadPoolExecutor(max_workers=2) as executor:
+                        futures = [
+                            executor.submit(collect, first_tmp),
+                            executor.submit(collect, second_tmp),
+                        ]
+                        for future in futures:
+                            _, stats = future.result(timeout=15)
+                            self.assertEqual(stats["successful"], 1)
+
+        self.assertEqual(resolver.call_count, 2)
+        self.assertCountEqual([first for first, _ in observed], addresses)
+        self.assertTrue(all(first == second for first, second in observed), observed)
+
+    def test_parallel_sources_share_one_dns_resolution_within_collection(self):
+        import socket
+
+        observed = []
+        first_lookup_barrier = Barrier(2)
+
+        def fake_getaddrinfo(host, port, *, type):
+            return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", ("93.184.216.34", port))]
+
+        def fake_download(url, output, timeout, max_download_bytes):
+            first, error = fetch._public_address_for_url(url)
+            self.assertFalse(error)
+            first_lookup_barrier.wait(timeout=10)
+            second, error = fetch._public_address_for_url(url)
+            self.assertFalse(error)
+            observed.append((first, second))
+            output.write_text("||example.com^\n! padding for validation\n", encoding="utf-8")
+            return True, "", output.stat().st_size
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(fetch.socket, "getaddrinfo", side_effect=fake_getaddrinfo) as resolver:
+                with mock.patch.object(fetch, "download", side_effect=fake_download):
+                    files, stats = fetch.collect_sources(
+                        [
+                            "https://pin-cache-shared.example/one.txt",
+                            "https://pin-cache-shared.example/two.txt",
+                        ],
+                        Path(tmp),
+                        time.monotonic(),
+                        2,
+                        lambda _: None,
+                        total_timeout=10,
+                        max_include_depth=0,
+                        max_download_bytes=1024,
+                        max_total_download_bytes=4096,
+                        max_total_sources=10,
+                    )
+
+        self.assertEqual(stats["successful"], 2)
+        self.assertEqual(len(files), 2)
+        self.assertEqual(resolver.call_count, 1)
+        self.assertEqual(observed, [("93.184.216.34", "93.184.216.34")] * 2)
 
 
 if __name__ == "__main__":
