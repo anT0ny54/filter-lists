@@ -1,6 +1,6 @@
 ! Title: Combined Adblock Plus Filter List
 ! Version: v7.6.2-428a13eb520a
-! Last updated: 2026-12-01 21:13:46 UTC
+! Last updated: 2026-12-01 21:15:08 UTC
 ! Expires: 1 day
 ! Homepage: https://github.com/anT0ny54/filter-lists
 ! License: https://github.com/anT0ny54/filter-lists/blob/main/LICENSE
