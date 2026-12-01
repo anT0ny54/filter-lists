@@ -1,27 +1,23 @@
 # Changelog
 
-Only the latest release/modified log is kept here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-
-## [Unreleased] — Round 7 audit and concurrent download-budget scheduling fix (2026-11-19; builder version 7.6.2)
-
-### Fixed
-
-- `scripts/fetch.py`: do not mark the global download budget exhausted while concurrent requests still hold temporary byte reservations. Wait for the active wave to complete and release reservations, then stop queued sources only when actual transferred bytes have consumed the global ceiling. This avoids falsely failing a completed build when transfers finish below their reserved caps.
-- `tests/test_fetch.py`: add regressions for a four-child include wave that reuses unused reservations and an exact-budget include cycle that must not be mistaken for unattempted work, a source-limit cutoff that must not be mislabeled as byte-budget exhaustion, and distinct failure reasons when both global limits apply in one batch.
+Only the latest modified log is kept here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- README clarifies that the global budget is assessed after active requests finish and unused reservations are released, and documents the new regression coverage.
+- `README.md`: clarified that the local YAML/JSON preflight validates syntax only; configuration semantics, report invariants, and build behavior are covered by the unit suite and build gates.
 
 ### Reviewed
 
-- Reapplied `filter-lists-modified-files-round6.zip` over the original `filter-lists-main.zip` before reviewing the merged project.
-- Read all 60 in-scope files before judgement. Excluded root `filters.txt` and every `*/reports/history/*` file as requested.
-- Rechecked the fetch scheduler and its callers, normalization/merge/report/publishing paths, tests, workflows, configuration, reports, and documentation. No additional safely removable dead code was established; prior parser, publication, report-cleanup, and download-budget CI protections were retained.
+- Confirmed the malformed-include regression fix remains in `scripts/fetch.py`; a malformed URL authority is skipped without preventing later valid include discovery.
+- Confirmed `sources.txt` has its generated comment header followed by exactly the 32 enabled URLs from `sources.yaml`.
+- Reconciled `reports/latest.json` and `reports/baseline.json`: both describe the same successful build identity and timestamp, with 32 per-source records. The latest report records 32/32 successful root sources, 208,633 input lines, 179,354 accepted lines, 158,944 unique rules, and a 14.03% overall rejection rate.
+- Checked all 55 entries in `reports/source-outcomes.json`: chronological from 2026-10-07 through 2026-11-30, each records only successful source outcomes, and the last entry matches the latest report.
+- Parsed all 35 Python files and scanned imports/top-level definitions: no unused-import candidates or duplicate top-level definitions were found. No additional reproducible production bug, dead-code removal, or safe output-preserving optimization was demonstrated, so production code and generated filter/report outputs were left unchanged.
 
-### Verified
+### Tests and checks
 
-- Full unit suite: **323 tests passed** (including reservation reuse, exact-budget include cycles, and source-limit/budget status separation).
-- Python compilation, shell syntax, YAML/JSON parsing, source registry consistency, and local Markdown link checks: passed.
-- Benchmark completed; measurements are informational and environment-dependent. Optional external-engine differential testing was skipped because `FILTER_ENGINE_CMD` is not configured.
-- Generated filter data and report snapshots were not regenerated.
+- Full unit suite: **343 tests passed**.
+- Python compilation, shell syntax, YAML parsing, and JSON parsing: passed.
+- Source registry/mirror and report cross-checks: passed.
+- Three-repeat benchmark: normalization 196,928.6 lines/s; representative merge 195,269.8 lines/s (local, environment-specific).
+- Optional external-engine differential test: not run in this pass; `FILTER_ENGINE_CMD` is not configured.

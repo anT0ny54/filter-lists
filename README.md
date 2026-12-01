@@ -87,18 +87,18 @@ The builder currently enforces the following:
 
 - **Single-source configuration:** policy limits are loaded from `policies.yaml`.
 - **Strict configuration validation:** duplicate YAML mapping keys, unknown keys in `policies.yaml` (including every `rules:` switch) and `sources.yaml`, wrong value types, contradictory rule switches (including turning off the hosts-file or HTML error-page gates), and a mismatched policy `version`/`profile` fail the build immediately with a clean `[ERROR] Configuration` message, before any download starts.
-- **Authoritative source registry:** `sources.yaml` is the only source registry; `sources.txt` is generated as a URL-only compatibility mirror.
-- **Bounded includes:** include depth, total source traversal, and download budgets are enforced globally. Before a request is scheduled, its worst-case byte allocation is reserved against the remaining global budget and the transfer is limited to that allocation. The fetcher requests identity encoding and does not auto-decompress response bodies, so compressed payloads cannot expand past the byte cap; a server that ignores identity encoding is rejected based on its `Content-Encoding` response header. Response headers are parsed once per redirect hop. Only final 2xx responses are accepted: supported redirects are validated hop-by-hop, while unsolicited `206 Partial Content` and other non-success statuses (including non-redirect 3xx) are rejected. Curl 8.4.0 or newer is required for size-limit enforcement on responses with unknown length; older versions are rejected before any network request. Transferred bytes count against the budget for accepted, rejected, partially failed, and retried attempts; each retry is a separate bounded transfer, so an overwritten partial file cannot erase bytes already received. After each concurrent wave finishes, unused request reservations are released; the global budget is reported exhausted only when actual transferred bytes have consumed the ceiling and eligible, unattempted work remains (an include blocked by the source-count limit is not a byte-budget failure).
+- **Authoritative source registry:** `sources.yaml` is the only source registry; `sources.txt` is generated as a compatibility mirror containing one explanatory comment header followed by the enabled source URLs (it is not a URL-only file).
+- **Bounded includes:** malformed include references (including invalid URL authorities) are skipped without aborting discovery of later valid includes. Include depth, total source traversal, and download budgets are enforced globally. Before a request is scheduled, its worst-case byte allocation is reserved against the remaining global budget and the transfer is limited to that allocation. The fetcher requests identity encoding and does not auto-decompress response bodies, so compressed payloads cannot expand past the byte cap; a server that ignores identity encoding is rejected based on its `Content-Encoding` response header. Response headers are parsed once per redirect hop. Only final 2xx responses are accepted: supported redirects are validated hop-by-hop, while unsolicited `206 Partial Content` and other non-success statuses (including non-redirect 3xx) are rejected. Curl 8.4.0 or newer is required for size-limit enforcement on responses with unknown length; older versions are rejected before any network request. Transferred bytes count against the budget for accepted, rejected, partially failed, and retried attempts; each retry is a separate bounded transfer, so an overwritten partial file cannot erase bytes already received. After each concurrent wave finishes, unused request reservations are released; the global budget is reported exhausted only when actual transferred bytes have consumed the ceiling and eligible, unattempted work remains (an include blocked by the source-count limit is not a byte-budget failure).
 - **Correct source health:** the health ratio is calculated from configured root sources; nested includes cannot inflate it.
 - **Required-source gates:** configured required root sources must succeed.
-- **SSRF protection:** source/include targets are resolved before connection, only public unicast addresses are allowed, multicast and reserved/special-purpose IPv6 ranges (including NAT64, Teredo, 6to4, and ORCHIDv2) are blocked, DNS answers are validated and pinned for curl, proxy environment variables are bypassed, and redirects are validated hop-by-hop.
+- **SSRF protection:** source/include targets are resolved before connection, only public unicast addresses are allowed, multicast and reserved/special-purpose IPv6 ranges (including NAT64, Teredo, 6to4, and ORCHIDv2) are blocked, and validated DNS answers are pinned for curl. A host name that cannot be resolved, including labels that cannot be IDNA-encoded such as `a..example`, is reported as `dns-resolution-failed`, and a malformed redirect `Location` as `redirect-invalid-url`; neither raises. A standalone `download()` keeps a thread-safe DNS cache only for that download and its redirects/retries; a normal collection shares one cache across its workers, while overlapping or later collections remain isolated and re-resolve DNS. Direct resolver-helper calls do not retain pins between operations. Proxy environment variables are bypassed, and redirects are validated hop-by-hop.
 - **Deadline-aware fetching:** each transfer attempt receives only the remaining global fetch deadline; retryable timeouts, connection refusals, and transient HTTP statuses (408, 429, 500, 502, 503, 504) are retried with bounded backoff. `Retry-After` is honored, permanent 4xx failures are not retried, and bytes received by failed attempts are charged before another request is allowed.
 - **Canonical source identity:** scheme/host/path normalization and fragment removal are used for source identity and include-cycle detection. Already-visited include targets are ignored before the source cap is evaluated, so an include cycle cannot falsely trigger the global source limit; only genuinely new canonical targets count toward that cap.
 - **Deterministic rule output and identity:** normalization, sorting, deduplication, and Build-ID generation are deterministic. `filters.txt` also contains a `Last updated` timestamp, while `reports/latest.json` records `generated_at` and `build_seconds`; those operational fields intentionally vary between runs.
 - **Full Build-ID validation:** `validate.py` recomputes the build identity from the active configuration and normalized rules.
 - **Separator-aware feature gating:** `#$#` snippet execution, `header=` and `addheader=` are detected from the parsed rule. `#@$#` snippet exceptions are not trust-gated. Marker text inside a CSS attribute (for example `div[data-x="#$#"]`) is ordinary element hiding and is not treated as a restricted feature.
 - **Strict grammar validation:** malformed options, unsupported procedural syntax, unsafe inline styles, malformed regex envelopes, C0/C1 control characters, interior byte-order marks, and over-limit rules are rejected.
-- **Detailed diagnostics:** rejection reasons, per-source statistics, SHA-256 hashes, fetch failures, and anomaly information are retained. Network-rule rejection reasons come from one validator, so the reason recorded in a report is always the same one `rejection_reason()` returns. If a source read or hash operation fails, only lines actually observed are included in aggregate counters; an unreadable empty file still carries a per-file error without a fabricated input/rejection line. A post-download hash read failure is recorded as a failed source instead of aborting the build.
+- **Detailed diagnostics:** rejection reasons, per-source statistics, SHA-256 hashes, fetch failures, and anomaly information are retained. Network-rule rejection reasons come from one validator, so the reason recorded in a report is always the same one `rejection_reason()` returns. Cosmetic reasons are derived from the leftmost separator, so marker text inside a selector (for example `div[data-x="#%#"]`) never changes the reason. If a source read or hash operation fails, only lines actually observed are included in aggregate counters; an unreadable empty file still carries a per-file error without a fabricated input/rejection line. A post-download hash read failure is recorded as a failed source instead of aborting the build.
 - **Strict source encoding:** downloaded and custom rule files are decoded as UTF-8 (an optional leading UTF-8 BOM is accepted). Malformed byte sequences are recorded as per-file analysis errors; the source is rejected as a unit and the build fails rather than replacing invalid bytes and potentially publishing altered rules. Include discovery uses the same strict decoding rule and discards every include found in a source if a later byte sequence is malformed, so partially trusted files cannot trigger child fetches.
 - **Strict URL validation:** source and redirect URLs containing raw control characters or whitespace—including leading/trailing whitespace—are rejected before parsing. Canonicalization never trims or silently rewrites an invalid URL, and invalid explicit ports are not silently removed.
 - **Bounded default concurrency:** the builder uses ten download workers by default — the ceiling implied by the shipped download budget (`max_total_download_bytes // max_download_bytes` = 500 MiB // 50 MiB), since the build is network-bound well before it is CPU-bound (override with the `FILTER_LISTS_WORKERS` environment variable); effective concurrency is additionally capped by the configured global download budget and the reservations required by active transfers.
@@ -197,14 +197,40 @@ Run:
 ```bash
 pip install -r requirements.txt
 
-bash scripts/merge.sh
-python3 scripts/validate.py filters.txt
+# Offline checks first; these do not fetch upstream filter lists.
+python3 -m compileall -q scripts tests
+for script in scripts/*.sh; do bash -n "$script"; done
+python3 - <<'PYVALIDATE'
+import json
+from pathlib import Path
+import yaml
+
+for path in (
+    Path("policies.yaml"),
+    Path("sources.yaml"),
+    *Path(".github/workflows").glob("*.yml"),
+):
+    yaml.safe_load(path.read_text(encoding="utf-8"))
+for path in (
+    Path("reports/latest.json"),
+    Path("reports/baseline.json"),
+    Path("reports/source-outcomes.json"),
+):
+    json.loads(path.read_text(encoding="utf-8"))
+print("YAML and JSON syntax: OK")
+PYVALIDATE
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 scripts/benchmark.py --repeats 3
 python3 scripts/differential.py
+
+# Live build and generated-list validation; this step requires network access.
+bash scripts/merge.sh
+python3 scripts/validate.py filters.txt
 ```
 
-The remaining modules in `scripts/` are import-only building blocks; `merge.sh`, `validate.py`, `benchmark.py`, and `differential.py` are the entry points.
+The YAML/JSON preflight above checks syntax only. Configuration keys and types, report invariants, and build behavior are checked separately by the unit suite and build gates.
+
+The entry points are `merge.sh` (a thin wrapper that runs `merge.py`), `validate.py`, `benchmark.py`, and `differential.py`; `publish.sh` is the CI publisher. The remaining modules in `scripts/` are import-only building blocks.
 
 `benchmark.py` repeats its small fixture `--multiplier` times (default 5000) so the reported lines/second is stable. It benchmarks both per-line normalization and a representative merge workload (normalize → deduplicate → deterministic sort); pass `--skip-merge` to run only the normalization benchmark. `differential.py` is skipped unless `FILTER_ENGINE_CMD` is set; the command must contain the `{input}` placeholder or the script exits with status 2. Each fixture runs with a 300 s timeout, and a timeout counts as a failure.
 
@@ -235,18 +261,19 @@ The repository test suite covers:
 - network options and option validation
 - cosmetic and extended-CSS rules
 - ABP header/addheader/snippet/snippet-exception/inline-style/remove features
-- nested includes, canonical include-cycle detection, and source-limit accounting that distinguishes cycles from unseen children
+- nested includes, malformed URL authorities (including unmatched IPv6 brackets), canonical include-cycle detection, and source-limit accounting that distinguishes cycles from unseen children
 - source-health and required-source accounting
 - global source/download limits and deadlines, including fail-closed handling when the total download-byte budget is exhausted
 - stable report record ordering and Build-ID generation
 - per-source diagnostics and hashes
 - anomaly detection and historical baselines
 - deterministic Unicode/property fuzzing (**5,000 iterations per fuzz property**)
-- SSRF-protection and redirect handling in `fetch.py`
+- SSRF protection, hop-by-hop redirect validation, and operation-scoped DNS pin caching (shared within a collection, isolated across standalone downloads and concurrent collections) in `fetch.py`
 - malformed-UTF-8 include traversal, raw URL control characters and surrounding whitespace, and invalid explicit ports
 - staged-output publication and failed-report baseline handling
 - per-source quality gate and failed-run source-outcome history
-- download validation (binary data, HTML/error pages, empty files)
+- UTC-day outcome-history compaction across timestamp offsets, with malformed and out-of-range timestamps preserved as separate observations
+- download validation (binary data, HTML/error pages, empty files, and bounded 1 MiB streaming reads for multi-megabyte files)
 - download-byte accounting and per-request reservations across rejected responses and partial transfer failures, including chunked bodies with unknown size, plus reuse of unused concurrent reservations before global-budget cutoff
 - compressed response rejection when servers ignore identity encoding
 - valid CSS hex color lengths in inline-style declarations
@@ -256,6 +283,9 @@ The repository test suite covers:
 - `allow_abp_remove_action` honoured in every declaration position
 - BOM/whitespace cleaning: BOM-prefixed rules and HTML error pages, includes after leading whitespace or a BOM on later lines, plus a BOM fuzz idempotency check
 - comment/directive lines never labelled as restricted ABP features
+- cosmetic rejection reasons judged by the leftmost separator (`engine-specific-syntax` only for real AdGuard/uBO separators)
+- DNS resolution and malformed-redirect failures returned as reasons, not raised
+- outcome history read once per build, and the reputation and record paths agree
 - source reputation limited to the sources of the current run
 - two-phase benchmark covering normalization and a representative merge workload
 - curated real-world syntax corpus
@@ -270,23 +300,23 @@ The repository test suite covers:
 - regression tests
 - race-safe publishing (`publish.sh`) against a real bare remote: moved branch, generated-file conflicts, pruned history files, stale build inputs, repeated races, non-retryable failures including hook declines, failed `git add`, and pre-staged index changes
 - optional external-engine differential testing executed directly as an argument vector, without invoking a shell
-- repeatable parser benchmark
+- repeatable normalization and representative merge benchmark
 
 
 ## 🔍 Source quality
 
 Download success does not mean a source contributes rules, so each build also evaluates rule yield per source. The **effective rejection rate** is the share of rule lines (input lines minus comments, blanks, and directives) that the strict-ABP profile rejected. With the shipped policy, sources of at least 100 lines at or above 30% are reported as `warning` and at or above 90% as `critical` in `reports/latest.json` (`source_quality`) and in the build log. They are advisory unless `source_quality.fail_on_critical: true`.
 
-Snapshot from the newest checked-in report (`reports/latest.json`, generated 2026-11-18T23:19:44.254335Z by builder v7.6.1): 32/32 root sources OK, 227,086 input lines, 196,643 accepted, 172,881 unique rules, overall rejection rate 13.41%. The only source flagged by the quality gate is AdGuard Ukrainian (`warning`, 34.39% effective rejection rate).
+Snapshot from the newest checked-in report (`reports/latest.json`, generated 2026-11-30 13:33:28 UTC by builder v7.6.2): 32/32 root sources OK, 208,633 input lines, 179,354 accepted, 158,944 unique rules, overall rejection rate 14.03%. The only source flagged by the quality gate is AdGuard Ukrainian (`warning`, 34.38% effective rejection rate).
 
 | Source | Input lines | Accepted | Rejection rate* | Main rejection reasons |
 |---|---:|---:|---:|---|
-| AdGuard Ukrainian | 5,556 | 3,634 | 34.59% | `unknown-option` (1,770), `ubo-only-syntax` (122) |
-| AdGuard Social Media | 31,771 | 22,546 | 29.04% | `ubo-only-syntax` (7,498), `unknown-option` (682) |
-| AdGuard Turkish | 6,909 | 5,320 | 23.00% | `ubo-only-syntax` (790), `invalid-cosmetic-rule` (488) |
-| AdGuard Russian | 7,874 | 6,199 | 21.27% | `unknown-option` (862), `ubo-only-syntax` (634) |
-| AdGuard French | 5,138 | 4,150 | 19.23% | `unknown-option` (691), `ubo-only-syntax` (241) |
-*The table shows the five highest plain rejection rates among sources meeting the 100-line quality-gate minimum; this rate is the share of all input lines rejected (comments included). The quality gate uses effective rejection rate, excluding comments, blanks and directives; AdGuard Ukrainian's effective rate is 34.39%.
+| AdGuard Ukrainian | 5,561 | 3,638 | 34.58% | `unknown-option` (1,771), `ubo-only-syntax` (122) |
+| AdGuard Social Media | 31,838 | 22,627 | 28.93% | `ubo-only-syntax` (7,487), `unknown-option` (684) |
+| AdGuard Turkish | 6,925 | 5,340 | 22.89% | `ubo-only-syntax` (785), `invalid-cosmetic-rule` (489) |
+| AdGuard Russian | 6,743 | 5,326 | 21.01% | `unknown-option` (631), `ubo-only-syntax` (613) |
+| AdGuard Base | 41,057 | 32,992 | 19.64% | `ubo-only-syntax` (4,935), `unknown-option` (1,342) |
+*The table shows the five highest plain rejection rates among sources meeting the 100-line quality-gate minimum; this rate is the share of all input lines rejected (comments included). The quality gate uses effective rejection rate, excluding comments, blanks and directives; AdGuard Ukrainian's effective rate is 34.38%.
 
 Most EasyList-family sources reject under 5% of lines (mostly comments). Rejection of AdGuard/uBO-only syntax is intentional under the strict-ABP policy. Figures change with every upstream update; consult `reports/latest.json`.
 

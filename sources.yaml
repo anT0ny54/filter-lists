@@ -1,5 +1,6 @@
 # Filter-Lists v7.6.2 source registry.
-# `sources.txt` is retained as a legacy URL-only compatibility file.
+# `sources.txt` is retained as a compatibility mirror: a generated comment
+# header followed by the enabled source URLs.
 version: 1
 sources:
   - name: EasyList
