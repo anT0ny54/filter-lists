@@ -26,7 +26,7 @@ ABP documents `document`, `elemhide`, `generichide`, and `genericblock` as excep
 - Element hiding exceptions: `#@#`.
 - Extended CSS: `#?#`, including ABP `:has()`, `:has-text()`, `:-abp-has()`, `:-abp-properties()`, `:-abp-contains()`, `:not()`, and `:xpath()`. The ABP-specific forms (`:has-text()`, `:-abp-*()`, `:xpath()`) are accepted only with `#?#`; plain `:has()` is native CSS and is accepted on `##` as well.
 - ABP snippets: `#$#`, with a required domain scope; execution is security-sensitive.
-- ABP snippet exceptions: `#@$#`, with an optional domain scope (no domain means global); these disable a matching snippet and do not execute code.
+- ABP snippet exceptions: `#@$#`, with an optional domain scope (no domain means global); these disable a matching snippet and do not execute code. Both snippet forms are governed by the `allow_abp_snippets` switch.
 - ABP inline CSS declarations on `##` / `#?#` selectors only (a `{...}` block on `#@#`, `#$#`, or `#@$#` is rejected), restricted to ABP's documented safe property/value grammar.
 - ABP `remove: true;` action, gated by the `allow_abp_remove_action` policy switch (rejected in any declaration position when the switch is off).
 

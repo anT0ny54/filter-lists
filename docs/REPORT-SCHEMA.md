@@ -31,6 +31,10 @@ A source result contains URL, depth, status, bytes, SHA-256 content hash, source
 
 Successful builds are copied to `reports/history/` as `build-<build_id>-<generated_at>-<report_digest>.json`. These are the **anomaly baselines**. When a newer successful run has the same `build_id`, the older archived report is removed, so retention (default 10 reports, chronological by `generated_at`) counts distinct builds. A failed run updates `latest.json` for diagnostics but is never archived or used as a baseline.
 
+## Slim baseline
+
+`reports/baseline.json` is written alongside each archived successful report. It holds only `schema`, `status`, `generated_at`, `build_id`, and `sources.results`, where each result keeps `url`, `status`, `bytes`, `input_lines`, `unique_rules`, `rejection_rate`, and `sha256`. Anomaly detection reads it as the preferred baseline, so it does not have to parse full history files.
+
 ## Source outcome history
 
 `reports/source-outcomes.json` (`{"schema": 1, "runs": [...]}`) stores, for every run including failed ones, `generated_at`, `status`, `build_id`, and a `{url: ok}` map. At most 120 UTC-day entries are kept (legacy duplicate entries for the same day are compacted on the next write). It is the only input to `source_reputation` besides the current run; if it does not exist yet it is seeded from retained successful reports. Reputation counts one observation per source per UTC day, and a day is a success only if every run that day fetched the source successfully.
