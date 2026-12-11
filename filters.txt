@@ -1,13 +1,13 @@
 ! Title: Combined Adblock Plus Filter List
-! Version: v7.6.2-306ba35ba1eb
-! Last updated: 2026-12-11 23:05:16 UTC
+! Version: v7.6.3-85619b616248
+! Last updated: 2026-12-11 23:09:01 UTC
 ! Expires: 1 day
 ! Homepage: https://github.com/anT0ny54/filter-lists
 ! License: https://github.com/anT0ny54/filter-lists/blob/main/LICENSE
-! Build-ID: 306ba35ba1eb03f02bc5cf95b195487a87280ce8e11843ae4a3f6f224397a261
+! Build-ID: 85619b61624894e739d39349151ddb7914f4a44dba7cd42dfe6cd5d058c79db2
 ! Source manifest SHA-256: a349409d784894765abddef40952f321f2fdb116f50288691ba14bb08473d781
 ! Root sources: 32
-! Total rules: 165653
+! Total rules: 165658
 !
 ! Format: Strict Adblock Plus-compatible syntax
 ! Profile: Strict Adblock Plus syntax, including current ABP network, content, header, addheader, snippet and snippet-exception, extended-CSS, inline-style, and remove features; uBO/AdGuard-only syntax remains excluded.
@@ -102052,6 +102052,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||bfsqzaxsjeycw.space^
 ||bftbphjlcefsk.site^
 ||bfturbuyrivwz.online^
+||bfxcvvwpaaigo.site^
 ||bfxytxdpnk.com^
 ||bfyaqriuvwrqo.site^
 ||bfydivtgupbqi.site^
@@ -111915,6 +111916,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||droppeddeem.com^
 ||droppingbowmemorandum.com^
 ||droppinglevelspacious.com^
+||droppytutto.com^
 ||drosserhonkyhawkish.cfd^
 ||drossesareca.com^
 ||droughtpavidsoths.cyou^
@@ -116577,6 +116579,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||flagstonefoundingmonotype.com^
 ||flahjmplwrzgc.space^
 ||flairadscpc.com^
+||flakersswirled.com^
 ||flakylingas.cfd^
 ||flamboyant-signal.pro^
 ||flamboyantdescription.com^
@@ -122292,6 +122295,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||hovnsktlnluky.space^
 ||howcircus.com^
 ||howclpovwdpuc.site^
+||howdieriksha.com^
 ||howfingtusher.com^
 ||howhow.cl^
 ||howlingkilned.com^
@@ -123281,6 +123285,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||idkkajuxeciwm.website^
 ||idkymwzjfpefr.site^
 ||idlbjpfuyvqll.site^
+||idlesetmurmur.com^
 ||idlixku.cyou^
 ||idlrzofsyqujm.space^
 ||idnzhexoymrlc.space^
