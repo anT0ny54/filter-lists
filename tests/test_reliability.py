@@ -13,7 +13,11 @@ from report import detect_anomalies, write_report
 class ReliabilityTests(unittest.TestCase):
     def test_source_reputation_tracks_history_and_current_run(self):
         with tempfile.TemporaryDirectory() as tmp:
-            history = Path(tmp)
+            # Keep history under a subdirectory so the default outcomes path
+            # (history.parent / source-outcomes.json) stays inside this temp dir
+            # instead of resolving to the shared system temp directory.
+            history = Path(tmp) / "history"
+            history.mkdir()
             old = {"status": "success", "sources": {"results": [{"url": "https://example.test/a", "status": "ok"}]}}
             (history / "001.json").write_text(json.dumps(old), encoding="utf-8")
             current = [{"url": "https://example.test/a", "status": "failed"}]

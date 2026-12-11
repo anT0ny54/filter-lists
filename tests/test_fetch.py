@@ -153,10 +153,115 @@ class FetchSecurityTests(unittest.TestCase):
                 self.assertEqual(transferred, len(body))
                 self.assertFalse(output.exists())
 
+    def test_idn_download_uses_the_same_ascii_host_for_dns_pin_and_curl(self):
+        body = b"||example.com^\n! enough padding for validation\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "source.txt"
+            headers = output.with_suffix(output.suffix + ".headers")
+            observed = {}
+
+            def resolve(url):
+                observed["resolved_url"] = url
+                return "93.184.216.34", ""
+
+            def fake_run(command, **_kwargs):
+                observed["command"] = command
+                output.write_bytes(body)
+                headers.write_text("HTTP/1.1 200 OK\r\n\r\n", encoding="iso-8859-1")
+                return type("Proc", (), {"returncode": 0, "stdout": f"200 {len(body)}", "stderr": ""})()
+
+            with patch.object(fetch, "_curl_stream_size_limit_status", return_value=(True, "")), \
+                    patch.object(fetch, "_public_address_for_url", side_effect=resolve), \
+                    patch.object(fetch.subprocess, "run", side_effect=fake_run):
+                ok, reason, transferred = fetch.download(
+                    "https://bücher.example/lists/main.txt", output, 10, 1024
+                )
+
+        self.assertTrue(ok, reason)
+        self.assertEqual(transferred, len(body))
+        self.assertEqual(
+            observed["resolved_url"],
+            "https://xn--bcher-kva.example/lists/main.txt",
+        )
+        command = observed["command"]
+        self.assertEqual(command[:2], ["curl", "--disable"])
+        self.assertIn("--globoff", command)
+        self.assertIn(
+            "xn--bcher-kva.example:443:93.184.216.34",
+            command[command.index("--resolve") + 1],
+        )
+        self.assertEqual(command[-1], observed["resolved_url"])
+
+    def test_nontransitional_idn_mapping_is_used_for_dns_and_curl(self):
+        body = b"||example.com^\n! enough padding for validation\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "source.txt"
+            headers = output.with_suffix(output.suffix + ".headers")
+            observed = {}
+
+            def resolve(host, port, *, type):
+                observed["dns_host"] = host
+                observed["dns_port"] = port
+                return [(
+                    fetch.socket.AF_INET,
+                    type,
+                    fetch.socket.IPPROTO_TCP,
+                    "",
+                    ("93.184.216.34", port),
+                )]
+
+            def fake_run(command, **_kwargs):
+                observed["command"] = command
+                output.write_bytes(body)
+                headers.write_text("HTTP/1.1 200 OK\r\n\r\n", encoding="iso-8859-1")
+                return type("Proc", (), {"returncode": 0, "stdout": f"200 {len(body)}", "stderr": ""})()
+
+            with patch.object(fetch, "_curl_stream_size_limit_status", return_value=(True, "")), \
+                    patch.object(fetch.socket, "getaddrinfo", side_effect=resolve) as resolver, \
+                    patch.object(fetch.subprocess, "run", side_effect=fake_run):
+                ok, reason, transferred = fetch.download(
+                    "https://faß.de/list.txt", output, 10, 1024
+                )
+
+        self.assertTrue(ok, reason)
+        self.assertEqual(transferred, len(body))
+        resolver.assert_called_once_with("xn--fa-hia.de", 443, type=fetch.socket.SOCK_STREAM)
+        self.assertEqual(observed["dns_host"], "xn--fa-hia.de")
+        self.assertEqual(observed["dns_port"], 443)
+        command = observed["command"]
+        self.assertIn(
+            "xn--fa-hia.de:443:93.184.216.34",
+            command[command.index("--resolve") + 1],
+        )
+        self.assertEqual(command[-1], "https://xn--fa-hia.de/list.txt")
+
+    def test_invalid_idn_fails_before_dns_or_curl_and_cleans_stale_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "source.txt"
+            headers = output.with_suffix(output.suffix + ".headers")
+            output.write_text("stale body", encoding="utf-8")
+            headers.write_text("stale headers", encoding="utf-8")
+            with patch.object(fetch.socket, "getaddrinfo") as resolver, \
+                    patch.object(fetch.subprocess, "run") as run:
+                ok, reason, transferred = fetch.download(
+                    "https://a\u200db.example/list.txt", output, 10, 1024
+                )
+
+        self.assertFalse(ok)
+        self.assertTrue(reason.startswith("invalid-fetch-url"), reason)
+        self.assertEqual(transferred, 0)
+        resolver.assert_not_called()
+        run.assert_not_called()
+        self.assertFalse(output.exists())
+        self.assertFalse(headers.exists())
+
     def test_download_fails_closed_when_curl_cannot_enforce_stream_size_limits(self):
         reason = "curl-version-too-old: 8.3.0; curl >= 8.4.0 is required for safe download-size limits"
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "source.txt"
+            headers = output.with_suffix(output.suffix + ".headers")
+            output.write_bytes(b"stale body")
+            headers.write_text("stale headers", encoding="utf-8")
             with patch.object(fetch, "_curl_stream_size_limit_status", return_value=(False, reason)), \
                  patch.object(fetch, "_public_address_for_url") as resolve, \
                  patch.object(fetch.subprocess, "run") as run:
@@ -169,6 +274,7 @@ class FetchSecurityTests(unittest.TestCase):
         resolve.assert_not_called()
         run.assert_not_called()
         self.assertFalse(output.exists())
+        self.assertFalse(headers.exists())
 
     def test_dns_resolution_preserves_an_explicit_zero_port(self):
         with patch.object(fetch.socket, "getaddrinfo", return_value=[
@@ -275,6 +381,45 @@ class FetchSecurityTests(unittest.TestCase):
             server.shutdown()
             thread.join(timeout=5)
             server.server_close()
+
+    def test_download_exposes_effective_url_without_changing_tuple_contract(self):
+        body = b"||example.com^\n! enough padding for validation\n"
+        requested_url = "https://cdn.example/redirect/list.txt"
+        final_url = "https://origin.example/lists/v2/main.txt"
+        calls = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "source.txt"
+            headers = output.with_suffix(output.suffix + ".headers")
+
+            def fake_run(command, **_kwargs):
+                calls.append(command)
+                if len(calls) == 1:
+                    headers.write_text(
+                        "HTTP/1.1 302 Found\r\n"
+                        f"Location: {final_url}\r\n\r\n",
+                        encoding="iso-8859-1",
+                    )
+                    return type("Proc", (), {"returncode": 0, "stdout": "302 0", "stderr": ""})()
+                output.write_bytes(body)
+                headers.write_text("HTTP/1.1 200 OK\r\n\r\n", encoding="iso-8859-1")
+                return type(
+                    "Proc", (),
+                    {"returncode": 0, "stdout": f"200 {len(body)}", "stderr": ""},
+                )()
+
+            with patch.object(fetch, "_curl_stream_size_limit_status", return_value=(True, "")), \
+                 patch.object(fetch, "_public_address_for_url", return_value=("93.184.216.34", "")), \
+                 patch.object(fetch.subprocess, "run", side_effect=fake_run):
+                result = fetch.download(requested_url, output, 10, 1024)
+
+        ok, reason, transferred = result
+        self.assertTrue(ok, reason)
+        self.assertEqual(transferred, len(body))
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result, (True, "", len(body)))
+        self.assertEqual(result.effective_url, final_url)
+        self.assertEqual(len(calls), 2)
 
     @unittest.skipUnless(curl_stream_limits_available(), "curl >= 8.4.0 required for transfer-limit integration tests")
     def test_redirect_to_private_address_is_rejected_before_second_request(self):
@@ -524,8 +669,114 @@ class FetchTests(unittest.TestCase):
     def test_canonical_url_drops_fragment(self):
         self.assertEqual(canonical_url("HTTP://Example.COM/a#frag"), "http://example.com/a")
 
+    @unittest.skipUnless(curl_stream_limits_available(), "curl >= 8.4.0 required for transfer-limit integration tests")
+    def test_download_treats_brackets_and_braces_as_literal_url_characters(self):
+        body = b"||example.com^\n! enough padding for validation\n"
+        cases = (
+            ("literal[1-2].txt", "variant=[1-2]"),
+            ("literal{left,right}.txt", "variant={left,right}"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "source.txt"
+            for filename, query in cases:
+                source = self.root / filename
+                source.write_bytes(body)
+                try:
+                    with self.allow_local_fixture_fetch():
+                        ok, reason, transferred = fetch.download(
+                            f"{self.base}/{filename}?{query}", output, 10, 1024
+                        )
+                    self.assertTrue(ok, f"{filename}: {reason}")
+                    self.assertEqual(transferred, len(body))
+                    self.assertEqual(output.read_bytes(), body)
+                finally:
+                    source.unlink(missing_ok=True)
+
     def test_nested_include_is_resolved(self):
         self.assertEqual(include_urls(self.root / "main.txt", self.base + "/main.txt"), [self.base + "/child.txt"])
+
+    def test_relative_include_keeps_legacy_three_item_download_results_compatible(self):
+        parent_url = "https://cdn.example/lists/main.txt"
+        child_url = "https://cdn.example/lists/child.txt"
+        requested = []
+
+        def fake_download(url, output, _timeout, _max_download_bytes):
+            requested.append(url)
+            if url == parent_url:
+                body = (
+                    "!#include child.txt\n"
+                    "||parent.example^\n"
+                    "! enough parent content for source validation\n"
+                )
+            elif url == child_url:
+                body = (
+                    "||child.example^\n"
+                    "! enough child content for source validation\n"
+                )
+            else:
+                return False, "unexpected-request", 0
+            output.write_text(body, encoding="utf-8")
+            return True, "", output.stat().st_size
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            fetch, "download", side_effect=fake_download
+        ):
+            files, stats = collect_sources(
+                [parent_url], Path(tmp), time.monotonic(), 1, lambda _message: None,
+                total_timeout=10,
+                max_include_depth=1,
+                max_download_bytes=1024,
+                max_total_download_bytes=4096,
+                max_total_sources=5,
+            )
+
+        self.assertEqual(requested, [parent_url, child_url])
+        self.assertEqual(len(files), 2)
+        self.assertEqual((stats["successful"], stats["failed"]), (2, 0))
+        self.assertEqual(stats["included_successful"], 1)
+
+    def test_relative_include_uses_the_final_url_after_redirect(self):
+        requested_url = "https://cdn.example/redirect/list.txt"
+        final_url = "https://origin.example/lists/v2/main.txt"
+        child_url = "https://origin.example/lists/v2/child.txt"
+        requested = []
+
+        def fake_download(url, output, _timeout, _max_download_bytes):
+            requested.append(url)
+            if url == requested_url:
+                body = (
+                    "!#include child.txt\n"
+                    "||parent.example^\n"
+                    "! enough parent content for source validation\n"
+                )
+                effective_url = final_url
+            elif url == child_url:
+                body = (
+                    "||child.example^\n"
+                    "! enough child content for source validation\n"
+                )
+                effective_url = url
+            else:
+                return fetch.DownloadResult(False, "unexpected-request", 0, url)
+            output.write_text(body, encoding="utf-8")
+            return fetch.DownloadResult(True, "", output.stat().st_size, effective_url)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            fetch, "download", side_effect=fake_download
+        ):
+            files, stats = collect_sources(
+                [requested_url], Path(tmp), time.monotonic(), 1, lambda _message: None,
+                total_timeout=10,
+                max_include_depth=2,
+                max_download_bytes=1024,
+                max_total_download_bytes=4096,
+                max_total_sources=5,
+            )
+
+        self.assertEqual(requested, [requested_url, child_url])
+        self.assertEqual(len(files), 2)
+        self.assertEqual((stats["successful"], stats["failed"]), (2, 0))
+        self.assertEqual(stats["included_successful"], 1)
 
     def test_malformed_include_url_is_skipped_without_losing_valid_includes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -804,8 +1055,7 @@ class FetchBudgetWaveTests(unittest.TestCase):
     def tearDownClass(cls):
         _stop_fixture_server(cls.root, cls.server, cls.thread)
 
-    def allow_local_fixture_fetch(self):
-        return allow_local_fixture_fetch()
+    allow_local_fixture_fetch = staticmethod(allow_local_fixture_fetch)
 
     @unittest.skipUnless(curl_stream_limits_available(), "curl >= 8.4.0 required for transfer-limit integration tests")
     def test_global_budget_queues_sources_instead_of_marking_them_failed(self):

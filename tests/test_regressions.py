@@ -13,6 +13,7 @@ sys.path.insert(0, str(SCRIPTS))
 import config
 import fetch
 import normalize
+from _helpers import load_script, setup_config_root, setup_merge_root
 from config import DEFAULT_SOURCE_QUALITY, canonical_url
 from fetch import collect_sources, validate_download
 from normalize import normalize_rule
@@ -216,6 +217,41 @@ class RulePolicyRegressionTests(unittest.TestCase):
             "example.com#?@#.ad",
         )
 
+    def test_snippet_switch_also_gates_snippet_exceptions(self):
+        # allow_abp_snippets governs both #$# and #@$#; a disabled snippet
+        # feature must not leave snippet exceptions behind.
+        off = "rules:\n  allow_abp_snippets: false\n"
+        self.assertIsNone(self.normalize_with_rules(off, "example.com#$#abort-on-property-read.js"))
+        self.assertIsNone(self.normalize_with_rules(off, "example.com#@$#abort-on-property-read.js"))
+        self.assertEqual(
+            self.normalize_with_rules("rules: {}\n", "example.com#@$#abort-on-property-read.js"),
+            "example.com#@$#abort-on-property-read.js",
+        )
+
+    def test_extended_css_switch_also_gates_ubo_extended_exceptions(self):
+        # With the UBO exception rejection turned off, allow_extended_css must
+        # still govern the #?@# form.
+        self.assertIsNone(self.normalize_with_rules(
+            "rules:\n  reject_ubo_extended_exceptions: false\n  allow_extended_css: false\n",
+            "example.com#?@#div.ad",
+        ))
+        self.assertEqual(
+            self.normalize_with_rules("rules:\n  reject_ubo_extended_exceptions: false\n", "example.com#?@#div.ad"),
+            "example.com#?@#div.ad",
+        )
+
+    def test_gated_rejection_reasons_match_switches(self):
+        policy = dict(normalize.load_rule_policy(), allow_abp_snippets=False)
+        self.assertEqual(
+            normalize.rejection_reason("example.com#@$#abort-on-property-read.js", rule_policy=policy),
+            "abp-snippets-disabled",
+        )
+        policy = dict(normalize.load_rule_policy(), reject_ubo_extended_exceptions=False, allow_extended_css=False)
+        self.assertEqual(
+            normalize.rejection_reason("example.com#?@#div.ad", rule_policy=policy),
+            "extended-css-disabled",
+        )
+
     def test_yaml_can_control_option_and_rewrite_restrictions(self):
         self.assertEqual(
             self.normalize_with_rules(
@@ -239,8 +275,6 @@ class RulePolicyRegressionTests(unittest.TestCase):
             "||example.com^$rewrite=abp-resource:blank-js",
         )
 
-
-from _helpers import load_script, setup_config_root, setup_merge_root  # noqa: E402
 
 merge = load_script("merge.py", "merge_for_regressions")
 

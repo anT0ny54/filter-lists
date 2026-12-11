@@ -155,6 +155,54 @@ anomaly_detection:
             with self.subTest(control=repr(control)):
                 self.assertFalse(valid_url(f"https://example.com/a{control}b"))
 
+    def test_canonical_url_converts_idn_hosts_to_ascii(self):
+        self.assertEqual(
+            canonical_url("HTTPS://BÜCHER.example:443/lists/main.txt"),
+            "https://xn--bcher-kva.example/lists/main.txt",
+        )
+
+    def test_canonical_url_uses_nontransitional_uts46_mappings(self):
+        self.assertEqual(canonical_url("https://faß.de/list.txt"), "https://xn--fa-hia.de/list.txt")
+        self.assertEqual(canonical_url("https://ς.gr/list.txt"), "https://xn--3xa.gr/list.txt")
+        self.assertEqual(canonical_url("https://ｅｘａｍｐｌｅ.com/list.txt"), "https://example.com/list.txt")
+
+    def test_canonical_url_normalizes_literal_dot_segments_like_curl(self):
+        cases = {
+            "https://example.com/a/../b": "https://example.com/b",
+            "https://example.com/a/../../b": "https://example.com/b",
+            "https://example.com/a/./b/.": "https://example.com/a/b/",
+            "https://example.com/a//../b": "https://example.com/a/b",
+            "https://example.com//a": "https://example.com/a",
+            "https://example.com/a//b": "https://example.com/a//b",
+            "https://example.com/a/%2e%2e/b": "https://example.com/a/%2e%2e/b",
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(canonical_url(url), expected)
+
+    def test_duplicate_source_urls_are_checked_after_dot_segment_normalization(self):
+        setup_config_root(self, config_module, sources_yaml="""sources:
+  - name: first
+    url: https://example.com/a/../list.txt
+    enabled: true
+  - name: second
+    url: https://example.com/list.txt
+    enabled: true
+""", policies_yaml="""limits: {}
+source_health: {}
+history: {}
+anomaly_detection:
+  enabled: false
+""")
+        with self.assertRaisesRegex(ValueError, "duplicate canonical URL"):
+            config_module.load_config()
+
+    def test_invalid_contextual_idn_characters_are_not_silently_removed(self):
+        url = "https://a\u200db.example/list.txt"
+        self.assertFalse(valid_url(url))
+        with self.assertRaisesRegex(ValueError, "invalid URL"):
+            canonical_url(url)
+
     def test_canonical_url_does_not_trim_invalid_whitespace(self):
         for url in (" https://example.com/list.txt", "https://example.com/list.txt ", "\thttps://example.com/list.txt"):
             with self.subTest(url=repr(url)), self.assertRaises(ValueError):

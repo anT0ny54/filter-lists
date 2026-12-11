@@ -15,17 +15,17 @@ from normalize import normalize_rule  # noqa: E402
 CORPUS_DIR = Path(__file__).resolve().parent / "corpus"
 
 EXPLICIT_RULES = [
-    # from test_properties.py
+    # representative network and cosmetic shapes
     "||example.com^",
     "@@||example.com^$document",
     "||example.com^$script,third-party",
     "example.com##.ad",
     r"/foo\$bar/",
-    # from test_v70.py
+    # option-case, sorting and domain-list shapes
     "||example.com^$THIRD-PARTY,IMAGE",
     "@@||example.com^$SCRIPT,domain=example.com",
     "B.com,a.com,B.com##.ad",
-    # from test_v754.py
+    # path patterns and IDN domains
     "/ads/banner.gif",
     "/ads/*$image,domain=a.xn--p1ai",
     "b.xn--p1ai,a.com##.ad",

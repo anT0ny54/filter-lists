@@ -154,5 +154,130 @@ class ValidateMetadataHeaderTests(unittest.TestCase):
         self.assertEqual(exit_code, 1)
 
 
+class ValidateOversizedMetadataTests(unittest.TestCase):
+    def test_oversized_total_count_is_reported_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "filters.txt"
+            path.write_text("! Total rules: " + "9" * 5000 + "\n", encoding="utf-8")
+            exit_code, output = run_validate(validate, path)
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn("[COUNT] declared", output)
+        self.assertIn("5000 digits", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_leading_zero_count_keeps_existing_decimal_semantics(self):
+        config = load_config()
+        rule = "||leading-zero-count.example^"
+        build_id = hashlib.sha256(
+            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
+        ).hexdigest()
+        lines = [
+            "! Title: Test",
+            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
+            f"! Build-ID: {build_id}",
+            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
+            "! Total rules: 0001",
+            "!",
+            rule,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "filters.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            exit_code, output = run_validate(validate, path)
+
+        self.assertEqual(exit_code, 0, output)
+
+
+class ValidateErrorOutputLimitTests(unittest.TestCase):
+    def test_large_error_sets_keep_first_100_messages_but_count_every_error(self):
+        config = load_config()
+        rule = "||duplicate-output-limit.example^"
+        build_id = hashlib.sha256(
+            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
+        ).hexdigest()
+        lines = [
+            "! Title: Error output limit fixture",
+            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
+            f"! Build-ID: {build_id}",
+            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
+            "! Total rules: 1",
+            "!",
+            *([rule] * 150),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "filters.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            exit_code, output = run_validate(validate, path)
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(output.count("[DUPLICATE]"), 100)
+        self.assertIn("Errors:         149", output)
+        self.assertNotIn("Traceback", output)
+
+
+class ValidateDirectiveTests(unittest.TestCase):
+    def test_known_list_directives_are_rejected_from_generated_output(self):
+        config = load_config()
+        rule = "||directive-output.example^"
+        build_id = hashlib.sha256(
+            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
+        ).hexdigest()
+        directives = [
+            "!#include https://example.invalid/extra.txt",
+            "!#if adblock",
+            "!#else",
+            "!#endif",
+            "!#safari",
+            "!#end",
+        ]
+        lines = [
+            "! Title: Test",
+            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
+            f"! Build-ID: {build_id}",
+            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
+            "! Total rules: 1",
+            "!",
+            *directives,
+            rule,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "filters.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            exit_code, output = run_validate(validate, path)
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(output.count("[DIRECTIVE]"), len(directives), output)
+        self.assertNotIn("Traceback", output)
+
+
+
+class ValidateIndentedCommentTests(unittest.TestCase):
+    """Only unindented `!` lines are headers/comments; indented ones must be checked."""
+
+    def test_indented_comment_like_line_is_reported_not_skipped(self):
+        config = load_config()
+        rule = "||indent-check.example^"
+        build_id = hashlib.sha256(
+            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
+        ).hexdigest()
+        lines = [
+            "! Title: Test",
+            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
+            f"! Build-ID: {build_id}",
+            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
+            "! Total rules: 1",
+            "!",
+            "  ! indented comment that must not be skipped",
+            rule,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "filters.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            exit_code, output = run_validate(validate, path)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("[INVALID] line 7", output)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
