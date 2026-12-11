@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from config import load_policy_limits, load_rule_policy
-from parser import COSMETIC_MARKERS, COSMETIC_RE, classify, clean_line
+from parser import COSMETIC_MARKERS, COSMETIC_RE, _classify_cleaned, classify, clean_line
 from policy import (
     EXCEPTION_ONLY_OPTIONS, INVERSE_OPTIONS, REWRITE_RESOURCES,
     SIMPLE_OPTIONS, TYPE_OPTIONS, VALUE_OPTIONS,
@@ -58,6 +58,10 @@ UBO_PROCEDURAL_RE = re.compile(
     re.I,
 )
 ALLOWED_COSMETIC_SEPARATORS = frozenset({"##", "#@#", "#?#", "#$#", "#@$#"})
+# Separators governed by the extended-CSS and snippet policy switches. `#?@#`
+# is included so that `allow_extended_css` covers it when it is enabled.
+EXTENDED_CSS_SEPARATORS = frozenset({"#?#", "#?@#"})
+SNIPPET_SEPARATORS = frozenset({"#$#", "#@$#"})
 # AdGuard/uBO-only separators. `#?@#` is excluded: it is governed by the
 # reject_ubo_extended_exceptions policy switch, not by this set.
 ENGINE_ONLY_SEPARATORS = frozenset(
@@ -165,10 +169,9 @@ def valid_network_pattern(pattern: str) -> bool:
     # regex-envelope check and wrongly rejected. A lone `/` is too broad to be
     # a meaningful rule and stays rejected.
     if pattern.startswith("/"):
+        # A lone "/" also ends with "/" and is rejected by valid_regex_filter.
         if pattern.endswith("/"):
             return valid_regex_filter(pattern)
-        if pattern == "/":
-            return False
     if WHITESPACE_RE.search(pattern):
         return False
     # ABP allows an unescaped `|` only as a start/end anchor (`|` or `||` at
@@ -568,11 +571,17 @@ def normalize_cosmetic(rule: str, rule_policy: dict[str, bool] | None = None, se
         allowed_separators = allowed_separators | {"#?@#"}
     if separator not in allowed_separators:
         return None
-    if separator == "#?#" and not policy["allow_extended_css"]:
+    # Both extended-CSS forms and both snippet forms are governed by their
+    # policy switch. `#@$#` used to bypass allow_abp_snippets, and `#?@#` used
+    # to bypass allow_extended_css, when a sub-feature was otherwise enabled.
+    if separator in EXTENDED_CSS_SEPARATORS and not policy["allow_extended_css"]:
         return None
-    if separator == "#$#":
-        if not policy["allow_abp_snippets"] or not domains:
-            return None
+    if separator in SNIPPET_SEPARATORS and not policy["allow_abp_snippets"]:
+        return None
+    # A snippet (`#$#`) runs code and must be scoped to domains; an exception
+    # (`#@$#`) may be global.
+    if separator == "#$#" and not domains:
+        return None
     if not body or CONTROL_RE.search(body):
         return None
     # Any brace in a cosmetic body marks an intended `{...}` inline-style
@@ -638,7 +647,7 @@ def _normalize_line(line: str, limit: int, policy: dict[str, bool], trusted_abp_
     """
     if not line or len(line) > limit:
         return None, None, None
-    classification = classify(line)
+    classification = _classify_cleaned(line)
     # Parse the option section once; the trust gate and the network normalizer
     # both need it, and it is only meaningful for network rules.
     parsed = split_options(line) if classification.kind == "network" and "$" in line else None
@@ -716,7 +725,7 @@ def _rejection_reason(line, limit, policy, trusted_abp_features, c) -> str:
     if not line:
         return "blank"
     if c is None:
-        c = classify(line)
+        c = _classify_cleaned(line)
     if not trusted_abp_features and uses_restricted_abp_feature(line, c):
         return "abp-security-restricted-feature"
     if c.reason:
@@ -733,6 +742,8 @@ def _rejection_reason(line, limit, policy, trusted_abp_features, c) -> str:
         return "extended-css-disabled"
     if c.kind == "cosmetic" and cosmetic_separator(line, c) == "#?@#" and policy["reject_ubo_extended_exceptions"]:
         return "ubo-only-syntax"
+    if c.kind == "cosmetic" and cosmetic_separator(line, c) == "#?@#" and not policy["allow_extended_css"]:
+        return "extended-css-disabled"
     # The procedural-operator gate only ever applies to cosmetic bodies
     # (normalize_cosmetic); a network rule containing such text is not rejected
     # for it, so it must not be explained that way either.
@@ -749,8 +760,8 @@ def _rejection_reason(line, limit, policy, trusted_abp_features, c) -> str:
         if separator == "#$#":
             if not line[:line.find("#$#")].strip():
                 return "snippet-domain-required"
-            if not policy["allow_abp_snippets"]:
-                return "abp-snippets-disabled"
+        if separator in SNIPPET_SEPARATORS and not policy["allow_abp_snippets"]:
+            return "abp-snippets-disabled"
         if separator == "#?#" and not line[:line.find("#?#")].strip():
             return "extended-css-domain-required"
         if EXTENDED_ONLY_PSEUDO_RE.search(line) and separator != "#?#":

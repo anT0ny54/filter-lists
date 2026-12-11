@@ -47,8 +47,14 @@ class LineClassification:
     separator: str | None = None
 
 
-def classify(line: str) -> LineClassification:
-    value = clean_line(line)
+def _classify_cleaned(value: str) -> LineClassification:
+    """Classify a value already normalized by :func:`clean_line`.
+
+    The build hot path cleans each input once before both normalization and
+    classification. Keeping the classification body separate avoids repeating
+    the full whitespace/BOM scan for every source line while preserving the
+    public :func:`classify` contract for callers that pass raw input.
+    """
     if not value:
         return LineClassification("blank")
     # Directives (`!#include`, `!#if`, ...) start with the same `!` prefix as
@@ -73,3 +79,8 @@ def classify(line: str) -> LineClassification:
     if value.startswith("#"):
         return LineClassification("invalid", "hash-comment")
     return LineClassification("network")
+
+
+def classify(line: str) -> LineClassification:
+    """Classify a raw line after applying the shared whitespace/BOM cleaner."""
+    return _classify_cleaned(clean_line(line))

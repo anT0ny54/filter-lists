@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+import idna
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
@@ -21,11 +22,32 @@ SOURCE_REGISTRY = ROOT / "sources.yaml"
 POLICY_FILE = ROOT / "policies.yaml"
 CUSTOM_RULES = ROOT / "custom-rules.txt"
 
+
+def _idna_ascii_hostname(hostname: str) -> str:
+    """Return a standards-based ASCII form for a Unicode DNS hostname.
+
+    Use UTS #46 non-transitional processing with STD3 rules. Python's built-in
+    ``idna`` codec implements the older IDNA 2003 mapping, which can silently
+    redirect names such as ``faß.de`` to ``fass.de`` and discard contextual
+    joiners. The third-party ``idna`` package validates those labels using
+    modern IDNA rules instead.
+    """
+    try:
+        return idna.encode(
+            hostname,
+            uts46=True,
+            transitional=False,
+            std3_rules=True,
+        ).decode("ascii").lower()
+    except idna.IDNAError as exc:
+        raise ValueError(f"invalid internationalized hostname: {exc}") from exc
+
+
 # Single source of truth for the builder version. merge.py, report.py,
 # validate.py, and fetch.py's outbound User-Agent all import this instead of
 # each keeping an independent copy, which previously let the string drift
 # out of sync between modules on a version bump.
-BUILDER_VERSION = "7.6.2"
+BUILDER_VERSION = "7.6.3"
 
 # Schema revision of policies.yaml itself (its `version:` key).
 POLICY_SCHEMA_VERSION = 3
@@ -73,6 +95,14 @@ DEFAULT_SOURCE_QUALITY = {
     "critical_rejection_rate": 0.90,
     "fail_on_critical": False,
 }
+# Fallbacks used when policies.yaml omits a limit. Kept equal to the shipped file.
+DEFAULT_MAX_RULE_LENGTH = 100_000
+DEFAULT_MAX_INCLUDE_DEPTH = 5
+DEFAULT_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+DEFAULT_MAX_TOTAL_DOWNLOAD_BYTES = 500 * 1024 * 1024
+DEFAULT_MAX_TOTAL_SOURCES = 500
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 1800
+DEFAULT_HISTORY_RETENTION = 10
 SOURCES_TOP_LEVEL_KEYS = frozenset({"version", "sources"})
 SOURCE_ITEM_KEYS = frozenset({"name", "url", "category", "enabled", "priority", "required", "trusted_abp_features"})
 
@@ -158,18 +188,58 @@ def _strict_float(value, field: str) -> float:
     return result
 
 
+def _canonical_path(path: str) -> str:
+    """Match curl's literal dot-segment and leading-slash path normalization.
+
+    curl removes literal `.` and `..` path segments before sending the request.
+    Keeping those segments in source identity made equivalent URLs look like
+    distinct sources and could fetch the same include repeatedly. Preserve
+    interior repeated slashes and percent-encoded segments, which curl keeps.
+    """
+    output: list[str] = []
+    segments = path.split("/")
+    for index, segment in enumerate(segments):
+        is_last = index == len(segments) - 1
+        if segment == ".":
+            if is_last:
+                output.append("")
+            continue
+        if segment == "..":
+            # HTTP URLs have an absolute path. Do not walk above its root.
+            if len(output) > 1:
+                output.pop()
+            if is_last:
+                output.append("")
+            continue
+        output.append(segment)
+
+    normalized = "/".join(output) or "/"
+    # curl collapses extra leading slashes in the request path, but preserves
+    # repeated slashes after the first path segment.
+    return "/" + normalized.lstrip("/")
+
+
 def canonical_url(url: str) -> str:
     """Canonicalize URL identity for source de-duplication and include traversal.
 
     Default ports are removed so `https://example.com/a` and
-    `https://example.com:443/a` have one canonical identity. Hostname and
-    scheme case are normalized without retaining credentials or fragments.
+    `https://example.com:443/a` have one canonical identity. Unicode DNS
+    hostnames are converted with non-transitional UTS #46 IDNA processing so
+    the resolver and curl use the same ASCII name. Literal dot segments are
+    normalized to match curl's request path; scheme/hostname case is
+    normalized without retaining credentials/fragments.
     """
     if not isinstance(url, str) or not valid_url(url):
         raise ValueError("invalid URL")
     p = urlsplit(url)
     scheme = p.scheme.lower()
     hostname = p.hostname.lower() if p.hostname else ""
+    if ":" not in hostname and not hostname.isascii():
+        # curl expects DNS names in ASCII IDNA form. Keep UTS #46 processing
+        # non-transitional so the validated host, DNS lookup, and curl pin all
+        # refer to the same modern IDN rather than an IDNA 2003 alias.
+        # IPv6 literals contain colons and are handled by the bracket path.
+        hostname = _idna_ascii_hostname(hostname)
     # Do not silently erase an invalid explicit port. `urlsplit().port`
     # raises ValueError for non-numeric or out-of-range ports; callers must
     # reject that URL rather than canonicalizing it to a different endpoint.
@@ -179,7 +249,7 @@ def canonical_url(url: str) -> str:
     if port == {"http": 80, "https": 443}.get(scheme):
         port = None
     netloc = hostname if port is None else f"{hostname}:{port}"
-    return urlunsplit((scheme, netloc, p.path or "/", p.query, ""))
+    return urlunsplit((scheme, netloc, _canonical_path(p.path or "/"), p.query, ""))
 
 
 def valid_url(url: str) -> bool:
@@ -192,6 +262,11 @@ def valid_url(url: str) -> bool:
         p = urlsplit(url)
         if p.scheme not in {"http", "https"} or not p.netloc or not p.hostname:
             return False
+        if ":" not in p.hostname and not p.hostname.isascii():
+            # Reject invalid U-labels here. Passing them through to
+            # getaddrinfo() would let the platform's older IDNA codec silently
+            # map some contextual characters to a different ASCII hostname.
+            _idna_ascii_hostname(p.hostname)
         # Source/redirect URLs are written to logs and reports. Reject
         # userinfo so credentials can never be accidentally exposed there.
         if p.username is not None or p.password is not None:
@@ -247,12 +322,12 @@ def _policy_limits(policy: dict) -> tuple[int, int, int, int, int, int]:
         raise ValueError("policies.yaml: limits must be an object")
     _reject_unknown_keys(limits, POLICY_SECTION_KEYS["limits"], "policies.yaml: limits")
     return (
-        _positive_int(limits.get("max_rule_length", 100_000), "max_rule_length"),
-        _positive_int(limits.get("max_include_depth", 5), "max_include_depth"),
-        _positive_int(limits.get("max_download_bytes", 50 * 1024 * 1024), "max_download_bytes"),
-        _positive_int(limits.get("max_total_download_bytes", 500 * 1024 * 1024), "max_total_download_bytes"),
-        _positive_int(limits.get("max_total_sources", 500), "max_total_sources"),
-        _positive_int(limits.get("total_timeout_seconds", 1800), "total_timeout_seconds"),
+        _positive_int(limits.get("max_rule_length", DEFAULT_MAX_RULE_LENGTH), "max_rule_length"),
+        _positive_int(limits.get("max_include_depth", DEFAULT_MAX_INCLUDE_DEPTH), "max_include_depth"),
+        _positive_int(limits.get("max_download_bytes", DEFAULT_MAX_DOWNLOAD_BYTES), "max_download_bytes"),
+        _positive_int(limits.get("max_total_download_bytes", DEFAULT_MAX_TOTAL_DOWNLOAD_BYTES), "max_total_download_bytes"),
+        _positive_int(limits.get("max_total_sources", DEFAULT_MAX_TOTAL_SOURCES), "max_total_sources"),
+        _positive_int(limits.get("total_timeout_seconds", DEFAULT_TOTAL_TIMEOUT_SECONDS), "total_timeout_seconds"),
     )
 
 
@@ -443,7 +518,7 @@ def load_config() -> BuildConfig:
     if not isinstance(history, dict):
         raise ValueError("policies.yaml: history must be an object")
     _reject_unknown_keys(history, POLICY_SECTION_KEYS["history"], "policies.yaml: history")
-    history_retention = _positive_int(history.get("retention", 10), "policies.yaml: history.retention")
+    history_retention = _positive_int(history.get("retention", DEFAULT_HISTORY_RETENTION), "policies.yaml: history.retention")
 
     anomaly = policy.get("anomaly_detection", {})
     if not isinstance(anomaly, dict):

@@ -62,26 +62,30 @@ def remove_temporary(path: Path, description: str) -> None:
         log(f"[WARN] Could not remove temporary {description} {path.name}: {exc}")
 
 
+def _read_success_report(path: Path) -> dict | None:
+    """Return the JSON object at `path` if it is a readable successful report."""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("status", "success") == "success":
+        return data
+    return None
+
+
 def load_previous_report() -> dict | None:
-    if REPORT.is_file():
-        try:
-            data = json.loads(REPORT.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("status", "success") == "success":
-                return data
-        except (OSError, ValueError):
-            pass
-    # Slim baseline of the newest archived success: carries exactly the
-    # per-source fields anomaly detection compares against, so it avoids
-    # parsing full history JSONs for a baseline.
-    if BASELINE_FILE.is_file():
-        try:
-            data = json.loads(BASELINE_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("status", "success") == "success":
-                return data
-        except (OSError, ValueError):
-            pass
-    # Build IDs are hashes, so filename order is not chronological. Use the
-    # report timestamp when selecting the newest successful baseline.
+    """Anomaly baseline: current report, then the slim baseline, then history.
+
+    The slim baseline carries exactly the per-source fields anomaly detection
+    compares, so it avoids parsing full history JSONs. Build IDs are hashes, so
+    filename order is not chronological: history uses the report timestamp.
+    """
+    for candidate in (REPORT, BASELINE_FILE):
+        data = _read_success_report(candidate)
+        if data is not None:
+            return data
     newest = history_reports(HISTORY_DIR, 1)
     return newest[0] if newest else None
 
@@ -301,10 +305,10 @@ def latest_report_generated_at() -> str | None:
 
 def main() -> int:
     started = time.monotonic()
-    previous_report = load_previous_report()
     if shutil.which("curl") is None:
         log("[ERROR] curl is required")
         return 1
+    previous_report = load_previous_report()
     try:
         config = load_config()
     except Exception as exc:
@@ -345,21 +349,31 @@ def main() -> int:
         source_stats["success_ratio"] = round(raw_success_ratio, 4)
         source_stats["health_basis"] = "root sources only; nested !#include sources are reported separately"
         source_stats["health_threshold"] = config.minimum_success_ratio
-        zero_source_failure = (
-            config.fail_if_zero_sources and source_stats["root_requested"] == 0
-        )
+        # Zero configured sources is rejected by the early return above, so only
+        # the ratio check needs a per-build flag here.
         success_ratio_failure = (
             source_stats["root_requested"] > 0
             and raw_success_ratio < config.minimum_success_ratio
         )
         unhealthy = (
-            zero_source_failure
-            or success_ratio_failure
+            success_ratio_failure
             or bool(source_stats["required_failed"])
             or source_stats.get("source_limit_reached")
             or source_stats.get("timed_out")
             or source_stats.get("budget_exhausted")
         )
+        def record_failed_report(rule_stats: dict) -> None:
+            """Persist a failed-build report. Its write error must be logged, never raised."""
+            try:
+                write_report(REPORT, source_stats=source_stats, rule_stats=rule_stats,
+                             elapsed_seconds=time.monotonic() - started, source_urls=source_urls,
+                             build_id=fingerprint, previous_report=previous_report,
+                             anomaly_policy=config.anomaly_detection, provenance=provenance,
+                             source_metadata=source_metadata, history_dir=HISTORY_DIR,
+                             status="failed", source_quality_policy=config.source_quality)
+            except Exception as exc:
+                log(f"[ERROR] Could not write failed build report: {exc}")
+
         if unhealthy:
             log(f"[ERROR] Source health failed: {source_stats['root_successful']}/{source_stats['root_requested']} root sources ({source_stats['success_ratio']:.1%})")
             if source_stats["required_failed"]:
@@ -373,13 +387,9 @@ def main() -> int:
                 log("[ERROR] Global download budget was exhausted before all queued sources completed")
             if source_stats.get("source_limit_reached"):
                 log("[ERROR] Global source traversal limit was reached before all queued sources completed")
-            stats = {"input_lines": 0, "accepted_lines": 0, "rejected_lines": 0, "duplicate_lines": 0, "unique_rules": 0, "rejection_reasons": {}}
-            try:
-                write_report(REPORT, source_stats=source_stats, rule_stats=stats, elapsed_seconds=time.monotonic()-started, source_urls=source_urls, build_id=fingerprint, previous_report=previous_report, anomaly_policy=config.anomaly_detection, provenance=provenance, source_metadata=source_metadata, history_dir=HISTORY_DIR, status="failed", source_quality_policy=config.source_quality)
-            except Exception as exc:
-                # The health failure is already decided; a report-write error
-                # must be logged, not replace it with an unhandled traceback.
-                log(f"[ERROR] Could not write failed build report: {exc}")
+            # The health failure is already decided; a report-write error is
+            # logged by record_failed_report, never raised.
+            record_failed_report({"input_lines": 0, "accepted_lines": 0, "rejected_lines": 0, "duplicate_lines": 0, "unique_rules": 0, "rejection_reasons": {}})
             return 1
         # Reuse the per-source digest fetch.collect_sources already computed
         # instead of hashing every downloaded file a second time in analyze_files.
@@ -405,17 +415,7 @@ def main() -> int:
             # rules from failed files out of its result, but publishing the
             # remaining sources would still silently omit a source that could
             # not be read to completion. Preserve the last good filters.txt.
-            try:
-                write_report(REPORT, source_stats=source_stats, rule_stats=rule_stats,
-                             elapsed_seconds=time.monotonic()-started, source_urls=source_urls,
-                             build_id=fingerprint, previous_report=previous_report,
-                             anomaly_policy=config.anomaly_detection, provenance=provenance,
-                             source_metadata=source_metadata, history_dir=HISTORY_DIR,
-                             status="failed", source_quality_policy=config.source_quality)
-            except Exception as exc:
-                # The source-health failure is already decided; a report-write
-                # error must not replace it with an unlogged traceback.
-                log(f"[ERROR] Could not write failed build report: {exc}")
+            record_failed_report(rule_stats)
             return 1
         final_rules = sorted(rules, key=rule_sort_key)
         build_id = build_identity(fingerprint, final_rules)
@@ -441,8 +441,9 @@ def main() -> int:
             mark_report_failed(build_id)
             log("[ERROR] Anomaly or source-quality policy rejected this build")
             return 1
-        staged = None
         try:
+            # stage_output() and commit_output() each remove their own temporary
+            # file on failure, so no extra cleanup is needed here.
             staged = stage_output(final_rules, build_id,
                                   manifest_sha256=provenance["source_manifest_sha256"],
                                   source_count=len(source_urls))
@@ -451,9 +452,6 @@ def main() -> int:
             mark_report_failed(build_id)
             log(f"[ERROR] Could not publish filters.txt: {exc}")
             return 1
-        finally:
-            if staged is not None:
-                remove_temporary(staged, "staged output")
         try:
             archive_successful_report(build_id, retention=config.history_retention)
         except Exception as exc:

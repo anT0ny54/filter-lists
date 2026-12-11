@@ -57,7 +57,15 @@ class _AddressPinCache:
                     if self._key_locks.get(key) is key_lock:
                         self._key_locks.pop(key, None)
                     return cached
-            result = resolver()
+            try:
+                result = resolver()
+            except BaseException:
+                # An unexpected resolver error must not leave a stale per-host
+                # lock behind in the cache's bookkeeping.
+                with self._guard:
+                    if self._key_locks.get(key) is key_lock:
+                        self._key_locks.pop(key, None)
+                raise
             with self._guard:
                 self._entries[key] = result
                 if self._key_locks.get(key) is key_lock:
@@ -100,7 +108,7 @@ def _curl_stream_size_limit_status() -> tuple[bool, str]:
     """Require curl 8.4+, which enforces --max-filesize on unknown-size streams."""
     try:
         process = subprocess.run(
-            ["curl", "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            ["curl", "--disable", "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, timeout=5,
         )
     except subprocess.TimeoutExpired:
@@ -184,9 +192,9 @@ def _public_address_for_url(url: str) -> tuple[str | None, str]:
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except (OSError, ValueError) as exc:
-            # ValueError covers UnicodeError: getaddrinfo raises it for labels it
-            # cannot IDNA-encode (for example `a..example`). That is a failed
-            # resolution, and must not escape this function's (reason) contract.
+            # ValueError covers UnicodeError from resolver inputs that cannot
+            # be encoded/validated as DNS names (for example `a..example`).
+            # Such inputs are failures, not exceptions outside this contract.
             return None, f"dns-resolution-failed: {exc}"
 
         addresses: list[str] = []
@@ -304,7 +312,30 @@ def _retry_delay(headers: Path, fallback: float) -> float:
     return fallback
 
 
-def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> tuple[bool, str, int]:
+class DownloadResult(tuple):
+    """Three-item download result with the final URL retained as metadata.
+
+    Keep tuple iteration/equality compatible with existing callers that unpack
+    ``(ok, reason, transferred_bytes)`` while exposing the effective response
+    URL so relative includes are resolved against the resource that supplied
+    the content, including after one or more redirects.
+    """
+
+    effective_url: str
+
+    def __new__(
+        cls,
+        ok: bool,
+        reason: str,
+        transferred_bytes: int,
+        effective_url: str,
+    ):
+        result = super().__new__(cls, (ok, reason, transferred_bytes))
+        result.effective_url = effective_url
+        return result
+
+
+def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> DownloadResult:
     """Download one source with byte-accounted retries and SSRF-safe redirects.
 
     Each curl attempt is a separate process so bytes received before a timeout
@@ -313,22 +344,36 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
     a time, with every destination validated before the next network request.
     """
     timeout = max(1, int(timeout))
-    current_url = canonical_url(url)
+    headers = output.with_suffix(output.suffix + ".headers")
+    # An output path can be reused by callers. Remove artifacts from an earlier
+    # attempt before URL validation or local curl capability checks, otherwise
+    # a stale body could be counted as transferred bytes and an old header
+    # sidecar could survive an invalid-URL early return.
+    try:
+        output.unlink(missing_ok=True)
+        headers.unlink(missing_ok=True)
+    except OSError as cleanup_error:
+        return DownloadResult(False, f"output-cleanup-failed: {cleanup_error}", 0, url)
+    try:
+        current_url = canonical_url(url)
+    except ValueError as exc:
+        # Invalid URLs (including malformed internationalized hostnames) are
+        # data-level fetch failures, not exceptions that escape the worker.
+        return DownloadResult(False, f"invalid-fetch-url: {exc}", 0, url)
     redirects = 0
     transferred_bytes = 0
-    headers = output.with_suffix(output.suffix + ".headers")
 
     def discard_partial() -> None:
         nonlocal transferred_bytes
         transferred_bytes += _file_size(output)
         output.unlink(missing_ok=True)
 
-    def fail(reason: str, *, attempt_counted: bool = False) -> tuple[bool, str, int]:
+    def fail(reason: str, *, attempt_counted: bool = False) -> DownloadResult:
         if attempt_counted:
             output.unlink(missing_ok=True)
         else:
             discard_partial()
-        return False, reason, transferred_bytes
+        return DownloadResult(False, reason, transferred_bytes, current_url)
 
     # Collection workers arrive with their collection cache already active.
     # A direct download gets a short-lived cache of its own: redirects/retries
@@ -373,7 +418,11 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
 
                 connect_timeout = min(20, remaining)
                 command = [
-                    "curl", "--fail", "--silent", "--show-error",
+                    # Do not let a user's ~/.curlrc or CURL_HOME config alter
+                    # the pinned destination, redirect policy, or byte limits.
+                    # URL globbing must also be disabled: literal brackets/braces
+                    # in a source path or query are data, not multiple transfers.
+                    "curl", "--disable", "--globoff", "--fail", "--silent", "--show-error",
                     "--connect-timeout", str(connect_timeout), "--max-time", str(remaining),
                     "--max-filesize", str(remaining_bytes),
                     # `--compressed` makes curl decompress after checking the
@@ -410,7 +459,7 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
                 except subprocess.TimeoutExpired:
                     transferred_bytes += _file_size(output)
                     output.unlink(missing_ok=True)
-                    return False, "global-timeout", transferred_bytes
+                    return DownloadResult(False, "global-timeout", transferred_bytes, current_url)
                 except OSError as exc:
                     return fail(str(exc))
 
@@ -438,7 +487,7 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
                     output.unlink(missing_ok=True)
                     remaining_after_transfer = deadline - time.monotonic()
                     if remaining_after_transfer <= delay:
-                        return False, "global-timeout", transferred_bytes
+                        return DownloadResult(False, "global-timeout", transferred_bytes, current_url)
                     if delay > 0:
                         time.sleep(delay)
                     retry += 1
@@ -458,18 +507,18 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
                     location = _redirect_location_from(blocks)
                     output.unlink(missing_ok=True)
                     if not location:
-                        return False, "redirect-missing-location", transferred_bytes
+                        return fail("redirect-missing-location", attempt_counted=True)
                     redirects += 1
                     if redirects > MAX_REDIRECTS:
-                        return False, "too-many-redirects", transferred_bytes
+                        return fail("too-many-redirects", attempt_counted=True)
                     try:
                         next_url = urljoin(current_url, location)
                     except ValueError:
                         # urljoin rejects some malformed Location values, such
                         # as an unclosed IPv6 bracket. Report a bad redirect.
-                        return False, "redirect-invalid-url", transferred_bytes
+                        return fail("redirect-invalid-url", attempt_counted=True)
                     if not valid_url(next_url):
-                        return False, "redirect-invalid-url", transferred_bytes
+                        return fail("redirect-invalid-url", attempt_counted=True)
                     current_url = canonical_url(next_url)
                     break
 
@@ -486,7 +535,7 @@ def download(url: str, output: Path, timeout: int, max_download_bytes: int) -> t
                 if any(encoding != "identity" for encoding in encodings):
                     return fail("unsupported-content-encoding", attempt_counted=True)
 
-                return True, "", transferred_bytes
+                return DownloadResult(True, "", transferred_bytes, current_url)
             # A redirect starts a new hop with a fresh retry allowance.
     finally:
         try:
@@ -607,7 +656,7 @@ def collect_sources(
         output: Path,
         timeout: int,
         request_limit: int,
-    ) -> tuple[bool, str, int]:
+    ) -> DownloadResult:
         token = _ACTIVE_ADDRESS_PIN_CACHE.set(address_pin_cache)
         try:
             return download(url, output, timeout, request_limit)
@@ -738,7 +787,7 @@ def collect_sources(
                 futures = {}
                 scheduled_count = 0
                 ordered_outcomes: list[
-                    tuple[str, int, Path, bool, str, int] | None
+                    tuple[str, int, Path, bool, str, int, str] | None
                 ] = [None] * len(wave)
 
                 for submission_index, (url, depth) in enumerate(wave):
@@ -799,8 +848,11 @@ def collect_sources(
 
                 for future in concurrent.futures.as_completed(futures):
                     submission_index, url, depth, target, request_limit = futures[future]
+                    effective_url = url
                     try:
-                        ok, error, transferred_bytes = future.result()
+                        download_result = future.result()
+                        ok, error, transferred_bytes = download_result
+                        effective_url = getattr(download_result, "effective_url", None) or url
                     except Exception as exc:
                         ok, error, transferred_bytes = False, str(exc), 0
                     reserved_download_bytes -= request_limit
@@ -812,7 +864,9 @@ def collect_sources(
                     if ok:
                         ok, validation_error = validate_download(target, request_limit)
                         error = validation_error or error
-                    ordered_outcomes[submission_index] = (url, depth, target, ok, error, size)
+                    ordered_outcomes[submission_index] = (
+                        url, depth, target, ok, error, size, effective_url
+                    )
 
                 # Network completion order must decide neither report order nor
                 # output-file order. Process outcomes in deterministic submission
@@ -822,7 +876,7 @@ def collect_sources(
                         # No reservation remained for this entry. It remains
                         # pending and is accounted for below.
                         continue
-                    url, depth, target, ok, error, size = outcome
+                    url, depth, target, ok, error, size, effective_url = outcome
 
                     # Reservations make this check redundant for compliant
                     # transfers, but retain it as a hard backstop for a worker
@@ -871,7 +925,10 @@ def collect_sources(
                         })
                         log(f"   [OK] {url[:110]}")
                         if depth < max_include_depth:
-                            children = include_urls(target, url)
+                            # Relative !#include references are resolved against
+                            # the final URL that served this body, not the original
+                            # source URL that may have redirected elsewhere.
+                            children = include_urls(target, effective_url)
                             stats["included_references"] += len(children)
                             discovered_children.extend((child, depth + 1) for child in children)
                     else:

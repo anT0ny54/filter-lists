@@ -11,11 +11,13 @@ ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from config import BUILDER_VERSION, build_identity, config_fingerprint, load_config, source_manifest_sha256  # noqa: E402
 from normalize import normalize_rule, rule_sort_key  # noqa: E402
+from parser import classify  # noqa: E402
 
 TOTAL_RE = re.compile(r"^! Total rules: ([0-9]+)$")
 BUILD_RE = re.compile(r"^! Build-ID: ([0-9a-f]{64})$")
 SOURCE_MANIFEST_RE = re.compile(r"^! Source manifest SHA-256: ([0-9a-f]{64})$")
 VERSION_RE = re.compile(r"^! Version: v" + re.escape(BUILDER_VERSION) + r"-([0-9a-f]{12})$")
+MAX_DISPLAYED_ERRORS = 100
 
 
 def main() -> int:
@@ -32,7 +34,16 @@ def main() -> int:
     seen: set[str] = set()
     previous_key: tuple[str, str] | None = None
     errors: list[str] = []
-    declared_total = None
+    error_count = 0
+
+    def add_error(message: str) -> None:
+        """Count every error while retaining only the first bounded diagnostics."""
+        nonlocal error_count
+        error_count += 1
+        if len(errors) < MAX_DISPLAYED_ERRORS:
+            errors.append(message)
+
+    declared_total: str | None = None
     declared_build_id = None
     declared_source_manifest = None
     # Duplicate metadata headers previously overwrote earlier values and the
@@ -49,14 +60,18 @@ def main() -> int:
     def note_header(key: str, header: str, number: int) -> None:
         # Each required header may appear once; a second copy is an error, not an override.
         if key in metadata_seen:
-            errors.append(f"[METADATA] line {number}: duplicate '{header}' header")
+            add_error(f"[METADATA] line {number}: duplicate '{header}' header")
         metadata_seen.add(key)
 
     try:
         for number, raw in _numbered_lines():
             if m := TOTAL_RE.match(raw):
                 note_header("total", "! Total rules:", number)
-                declared_total = int(m.group(1))
+                # Keep the count as decimal text. Converting an untrusted
+                # header with int() can raise on Python's configured maximum
+                # digit count (4,300 by default), turning validation into a
+                # traceback instead of a normal metadata error.
+                declared_total = m.group(1)
                 continue
             if m := BUILD_RE.match(raw):
                 note_header("build-id", "! Build-ID:", number)
@@ -71,68 +86,88 @@ def main() -> int:
                 if m := VERSION_RE.match(raw):
                     version_hash = m.group(1)
                 else:
-                    errors.append(f"[VERSION] line {number}: invalid version")
-            if not raw or raw.lstrip().startswith("!"):
+                    add_error(f"[VERSION] line {number}: invalid version")
+            # Only unindented `!` lines are header/comment lines. An indented one
+            # must reach the normalizer so it is reported, not silently skipped.
+            # Known list directives are not generated ABP output: the builder
+            # resolves includes and drops all directive lines before merge.
+            if not raw or raw.startswith("!"):
+                if raw.startswith("!") and classify(raw).kind == "directive":
+                    add_error(
+                        f"[DIRECTIVE] line {number}: list directives are not permitted in generated output"
+                    )
                 continue
 
             normalized = normalize_rule(raw, max_rule_length=config.max_rule_length)
             if normalized is None:
-                errors.append(f"[INVALID] line {number}: {raw[:180]}")
+                add_error(f"[INVALID] line {number}: {raw[:180]}")
                 continue
             if normalized in seen:
-                errors.append(f"[DUPLICATE] line {number}: {raw[:180]}")
+                add_error(f"[DUPLICATE] line {number}: {raw[:180]}")
             seen.add(normalized)
             # Track only the previous sort key instead of retaining every rule.
             current_key = rule_sort_key(normalized)
             if previous_key is not None and current_key < previous_key:
-                errors.append(f"[UNSORTED] line {number}: {raw[:180]}")
+                add_error(f"[UNSORTED] line {number}: {raw[:180]}")
             previous_key = current_key
             if normalized != raw:
-                errors.append(f"[NONCANONICAL] line {number}: {raw[:180]}")
+                add_error(f"[NONCANONICAL] line {number}: {raw[:180]}")
     except UnicodeDecodeError as exc:
         # errors="strict" is deliberate (a filter list must be valid UTF-8),
         # but it must be reported like every other validation failure rather
         # than crashing with a traceback.
-        errors.append(f"[ENCODING] not valid UTF-8: {exc.reason} at byte {exc.start}")
+        add_error(f"[ENCODING] not valid UTF-8: {exc.reason} at byte {exc.start}")
     except OSError as exc:
         # A file can disappear or become unreadable after the initial is_file()
         # check. Report that as a validation failure instead of a traceback.
-        errors.append(f"[IO] could not read filter file: {exc}")
+        add_error(f"[IO] could not read filter file: {exc}")
 
     if declared_total is None:
-        errors.append("[COUNT] missing '! Total rules:' header")
-    elif declared_total != len(seen):
-        errors.append(f"[COUNT] declared {declared_total}, found {len(seen)} unique rules")
+        add_error("[COUNT] missing '! Total rules:' header")
+    else:
+        # Compare canonical decimal strings rather than parsing an arbitrarily
+        # long integer. This preserves int()'s former leading-zero semantics.
+        normalized_total = declared_total.lstrip("0") or "0"
+        actual_total = str(len(seen))
+        if normalized_total != actual_total:
+            displayed_total = (
+                declared_total
+                if len(declared_total) <= 20
+                else f"{declared_total[:20]}... ({len(declared_total)} digits)"
+            )
+            add_error(
+                f"[COUNT] declared {displayed_total}, found {len(seen)} unique rules"
+            )
     if declared_build_id is None:
-        errors.append("[BUILD-ID] missing or invalid")
+        add_error("[BUILD-ID] missing or invalid")
     else:
         try:
             actual_id = build_identity(config_fingerprint(config), sorted(seen, key=rule_sort_key))
         except OSError as exc:
-            errors.append(f"[IO] could not read build inputs: {exc}")
+            add_error(f"[IO] could not read build inputs: {exc}")
         else:
             if actual_id != declared_build_id:
-                errors.append("[BUILD-ID] does not match configuration and normalized rules")
+                add_error("[BUILD-ID] does not match configuration and normalized rules")
     if declared_source_manifest is None:
-        errors.append("[PROVENANCE] source manifest SHA-256 missing or invalid")
+        add_error("[PROVENANCE] source manifest SHA-256 missing or invalid")
     else:
         try:
             actual_manifest = source_manifest_sha256(config)
         except OSError as exc:
-            errors.append(f"[IO] could not read source manifest: {exc}")
+            add_error(f"[IO] could not read source manifest: {exc}")
         else:
             if actual_manifest != declared_source_manifest:
-                errors.append("[PROVENANCE] source manifest hash does not match sources.yaml")
+                add_error("[PROVENANCE] source manifest hash does not match sources.yaml")
     if "version" not in metadata_seen:
-        errors.append("[VERSION] missing")
+        add_error("[VERSION] missing")
     elif version_hash and declared_build_id and not declared_build_id.startswith(version_hash):
-        errors.append("[VERSION] hash suffix does not match Build-ID")
+        add_error("[VERSION] hash suffix does not match Build-ID")
 
-    for error in errors[:100]:
+    for error in errors:
         print(error)
     print(f"Accepted rules: {len(seen)}")
-    print(f"Errors:         {len(errors)}")
-    return 1 if errors else 0
+    print(f"Errors:         {error_count}")
+    return 1 if error_count else 0
 
 
 if __name__ == "__main__":
