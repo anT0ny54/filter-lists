@@ -1,8 +1,8 @@
 {
   "schema": 5,
   "status": "success",
-  "generated_at": "2026-12-11T19:28:12.576169+00:00",
-  "build_id": "0d2469422a7318e4ccd95373a9e3222d0403e430e253ce508b92b55f8cdfbfd0",
+  "generated_at": "2026-12-11T23:05:16.367153+00:00",
+  "build_id": "306ba35ba1eb03f02bc5cf95b195487a87280ce8e11843ae4a3f6f224397a261",
   "sources": {
     "results": [
       {
@@ -12,7 +12,7 @@
         "input_lines": 4575,
         "unique_rules": 4477,
         "rejection_rate": 0.021421,
-        "sha256": "f49648342494d02313cff3ee7189807c4f1e36b5951ddfdb6d41adf3f6009dee"
+        "sha256": "3af96073956789bf278032775d3933dd437619ad080892b3e3f5bce2aba9950e"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/abpvn-minified.txt",
@@ -21,7 +21,7 @@
         "input_lines": 451,
         "unique_rules": 440,
         "rejection_rate": 0.02439,
-        "sha256": "9b73d084777ad7170e38228dfa6fe20e47e3be25ea8ba5ddf3083d89e3e6b87f"
+        "sha256": "dbe73818e499cd0d2a8901b252aab13c8107ae4dd025dc4ebe95dadded5269b9"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/bulgarian_list-minified.txt",
@@ -30,16 +30,16 @@
         "input_lines": 85,
         "unique_rules": 77,
         "rejection_rate": 0.094118,
-        "sha256": "421215d821db55a8ed7d73d070abb656b93470330d8914ceeca5d4061a402b1b"
+        "sha256": "833634c6507f5a3a34f178e4d1e6d9865cddf0ee00d8f6cffc94c4f689f07920"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylist-minified.txt",
         "status": "ok",
-        "bytes": 1202486,
-        "input_lines": 49089,
-        "unique_rules": 48409,
-        "rejection_rate": 0.013791,
-        "sha256": "f669a5a70698098400849f9c867731b9a51b3ef01bf6d767d9e4466be4e6e63c"
+        "bytes": 1203560,
+        "input_lines": 49136,
+        "unique_rules": 48456,
+        "rejection_rate": 0.013778,
+        "sha256": "5de53eed1af6af4bc7fb061377ad7873641a3e67892d35ea812ebd197fe1f36d"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistchina-minified.txt",
@@ -48,7 +48,7 @@
         "input_lines": 2290,
         "unique_rules": 2270,
         "rejection_rate": 0.008734,
-        "sha256": "c13fd15f3aac8ff24945d17a86d8a35605661051b16fe36ff29b1f4d17101093"
+        "sha256": "9f7aba69aacd16c2b3bda514c853cc2997acb8a59e4f0b78c2cb45132d37f971"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistdutch-minified.txt",
@@ -57,7 +57,7 @@
         "input_lines": 149,
         "unique_rules": 141,
         "rejection_rate": 0.053691,
-        "sha256": "b8ab3962d9425bfd888c24868b55e87936a0519f6ba09067155facb85d8f84e3"
+        "sha256": "736458f876cb313bb985047df3e9495d3ecbe9fdcb08628bbec07082b3767680"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistgermany-minified.txt",
@@ -66,7 +66,7 @@
         "input_lines": 734,
         "unique_rules": 715,
         "rejection_rate": 0.021798,
-        "sha256": "f33ad4b442c0fe7a495063e52e2b567cef26ed66c89df6198fc2c8875ff97569"
+        "sha256": "cc08e739f876d62b0f57d2d5037919ad19b88ce9d5c07bcd69aa627850730322"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistitaly-minified.txt",
@@ -75,7 +75,7 @@
         "input_lines": 463,
         "unique_rules": 454,
         "rejection_rate": 0.019438,
-        "sha256": "17160815eca1a3927d35bf6a4d767eb3a1204c3d8d14b3690a2aff6fb1086de6"
+        "sha256": "acd0774088d1068fde9d3b32ddc7d7ae88481801f3741035fcd2e8ac6f199166"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistlithuania-minified.txt",
@@ -84,16 +84,16 @@
         "input_lines": 96,
         "unique_rules": 88,
         "rejection_rate": 0.083333,
-        "sha256": "7b0ac4d90005a923b819600fb85077fc7fff60e785f4a13956d77e6c8257b758"
+        "sha256": "04ea238b7c7596371ef7fb352f172854be9bee85d7490c770dcd772fff63aba1"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistpolish-minified.txt",
         "status": "ok",
-        "bytes": 34657,
-        "input_lines": 309,
-        "unique_rules": 301,
-        "rejection_rate": 0.02589,
-        "sha256": "6e6ca08b5762f65758a9e0a84f02f77ce25037f752dfd774814cdbf7fe11fcc3"
+        "bytes": 34583,
+        "input_lines": 308,
+        "unique_rules": 300,
+        "rejection_rate": 0.025974,
+        "sha256": "817d97b5d3c96e5ea9132f3f677c46312583cde8f10e500e221d7ce97157545c"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistportuguese-minified.txt",
@@ -102,7 +102,7 @@
         "input_lines": 240,
         "unique_rules": 230,
         "rejection_rate": 0.041667,
-        "sha256": "3a2d1d922309810306ac9f6428725d5e7174f56bd94cc31744c4972e3b5bc936"
+        "sha256": "c94dc4c6da851a8571f0a6885b900283c73dd852e90c60811e10a24a1f090a18"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easylistspanish-minified.txt",
@@ -111,7 +111,7 @@
         "input_lines": 104,
         "unique_rules": 90,
         "rejection_rate": 0.134615,
-        "sha256": "34a836a347c7bc8a5c0c2430a840251a1ec496c2ab20d6be90654c2cf140f821"
+        "sha256": "f577f9f31524514a94ae9fbc768c0f03b39b69b529df7617bf82f43078c6b17b"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/easyprivacy-minified.txt",
@@ -120,7 +120,7 @@
         "input_lines": 4765,
         "unique_rules": 4750,
         "rejection_rate": 0.002308,
-        "sha256": "3e0ffd7e2a0ded19f58fbfbe19ec620249f171fcd8f70e222212061943c47939"
+        "sha256": "923dfea2918d3c6e2504cf0f6702c9a94250db6fb9d81c5102061349b5e95e03"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/fanboy-social-minified.txt",
@@ -129,7 +129,7 @@
         "input_lines": 613,
         "unique_rules": 605,
         "rejection_rate": 0.013051,
-        "sha256": "e28b789a2cd4cfa47d04977740576708fb889c8e795257ac9054e686978320ea"
+        "sha256": "522669427b3e9d30ce230e329ccfc337542a4e3c973d6e183c79a5c6ea09eed5"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/indianlist-minified.txt",
@@ -138,7 +138,7 @@
         "input_lines": 730,
         "unique_rules": 722,
         "rejection_rate": 0.010959,
-        "sha256": "25f02297d44e46d2fa44544b1885308858e85cf79025b0e995a723d3b50522e8"
+        "sha256": "07280c361fd52ce66a6e08c8d143344c784742455eef3250e3c145da36b4fcdd"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/israellist-minified.txt",
@@ -147,7 +147,7 @@
         "input_lines": 241,
         "unique_rules": 232,
         "rejection_rate": 0.037344,
-        "sha256": "21be9e48717073ccb3c65ba54aeff2b84f9a511bc5636a13ab624fad1d7bf15a"
+        "sha256": "a46e453dc0dd100325bb2cbc5ffe16219fd2eb5ff3e08a54a604d2760d4d7323"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/latvianlist-minified.txt",
@@ -156,7 +156,7 @@
         "input_lines": 49,
         "unique_rules": 41,
         "rejection_rate": 0.163265,
-        "sha256": "cfc5f4b75c552b0728f10bae9ca3502ad6449456b76d827bfe67a4c79ebce279"
+        "sha256": "6c573a4dac4b2754ddf982c397f35b0d1bd18190289f5bf8c037ae34d213242b"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/liste_fr-minified.txt",
@@ -165,7 +165,7 @@
         "input_lines": 1262,
         "unique_rules": 1245,
         "rejection_rate": 0.013471,
-        "sha256": "f9bfb97fa0e177f8f4d2852bbf84b20576f7df7800852a37b7167c8feb96b77e"
+        "sha256": "24d7102606e224a95c09442530516f8d6497c323742cf58005957bebd61f10a5"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/rolist-minified.txt",
@@ -174,16 +174,16 @@
         "input_lines": 108,
         "unique_rules": 98,
         "rejection_rate": 0.083333,
-        "sha256": "75dcf87e3ecbbe8b856f427001333af51dc8edeaa8267bcd1016012c2e1c93cf"
+        "sha256": "d89b3486b43411cd5d446ddd03f7e7a942903104718e0bacbd131ad67a8b40f6"
       },
       {
         "url": "https://easylist-downloads.adblockplus.org/ruadlist-minified.txt",
         "status": "ok",
-        "bytes": 144575,
-        "input_lines": 2228,
+        "bytes": 144215,
+        "input_lines": 2224,
         "unique_rules": 2156,
-        "rejection_rate": 0.032316,
-        "sha256": "5e69ffba3796552bb26d1407a57064a66fa47f6fe443cffcba8f9d40d454c088"
+        "rejection_rate": 0.030576,
+        "sha256": "fcea23b911249c982ebb34e25cebebf29fa6e1ade560d12f0d30d692df1f2434"
       },
       {
         "url": "https://filters.adtidy.org/extension/ublock/filters/13_optimized.txt",
@@ -197,11 +197,11 @@
       {
         "url": "https://filters.adtidy.org/extension/ublock/filters/14_optimized.txt",
         "status": "ok",
-        "bytes": 2156357,
-        "input_lines": 33450,
+        "bytes": 2156482,
+        "input_lines": 33452,
         "unique_rules": 23895,
-        "rejection_rate": 0.284395,
-        "sha256": "3c80266ec56aaba0323dccf9e0419e0b912a9e27e011db66d08d2dd25dd4f8e6"
+        "rejection_rate": 0.284437,
+        "sha256": "acc75daa29a32509df6f75bf693863fe82b91fbdf5d724a609872fab13988f6d"
       },
       {
         "url": "https://filters.adtidy.org/extension/ublock/filters/16_optimized.txt",
@@ -242,11 +242,11 @@
       {
         "url": "https://filters.adtidy.org/extension/ublock/filters/2_optimized.txt",
         "status": "ok",
-        "bytes": 2296053,
-        "input_lines": 44411,
-        "unique_rules": 35721,
-        "rejection_rate": 0.187994,
-        "sha256": "7a7a867873086e313a2b9aeb3fae96aa94db5b53b10157ff8f6fb8638ad9db8c"
+        "bytes": 2297147,
+        "input_lines": 44453,
+        "unique_rules": 35762,
+        "rejection_rate": 0.187839,
+        "sha256": "0d583f58b499a3abac2f4b567c6ecf7f2638eb9c1057a28acf8e3bf9117002f2"
       },
       {
         "url": "https://filters.adtidy.org/extension/ublock/filters/4_optimized.txt",
