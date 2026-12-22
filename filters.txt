@@ -1,13 +1,13 @@
 ! Title: Combined Adblock Plus Filter List
-! Version: v7.6.3-e919e722dd8a
-! Last updated: 2026-12-22 10:07:44 UTC
+! Version: v7.6.3-4fb8bd9d5482
+! Last updated: 2026-12-22 10:20:47 UTC
 ! Expires: 1 day
 ! Homepage: https://github.com/anT0ny54/filter-lists
 ! License: https://github.com/anT0ny54/filter-lists/blob/main/LICENSE
-! Build-ID: e919e722dd8ac2f5f00ffb92f724d7de8fc1c5248d821ae15d6daefa20128780
+! Build-ID: 4fb8bd9d54823a74b7615b98b0e63bf044d86f3ef7fda65119f01e6c8c7a1f12
 ! Source manifest SHA-256: a349409d784894765abddef40952f321f2fdb116f50288691ba14bb08473d781
 ! Root sources: 32
-! Total rules: 144532
+! Total rules: 144534
 !
 ! Format: Strict Adblock Plus-compatible syntax
 ! Profile: Strict Adblock Plus syntax, including current ABP network, content, header, addheader, snippet and snippet-exception, extended-CSS, inline-style, and remove features; uBO/AdGuard-only syntax remains excluded.
@@ -118000,6 +118000,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||jxlctrcyxdxlq.site^
 ||jxnews.com.cn/first/js/home/index_ad
 ||jxnews.com.cn^*_ad_
+||jxqmumsgygpfs.site^
 ||jxudh7t5cg.com^
 ||jxuwhxgwftoqv.site^
 ||jxvhaxblryi.com^
@@ -129610,6 +129611,7 @@ zzzsoku.com##.widget-below-sns-buttons:has(> .custom-html-widget > .wjp)
 ||reicezenana.com^
 ||reichelcormier.bid^
 ||reihcepcbrnay.space^
+||reindeeraspen.com^
 ||reindeermaple.biz^
 ||reindeermaple.mobi^
 ||reindeersea.com^
