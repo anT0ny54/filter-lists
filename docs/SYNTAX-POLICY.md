@@ -41,6 +41,7 @@ ABP documents snippets as JavaScript snippet commands and restricts them to cust
 - AdGuard-only cosmetic separators (`#%#`, `#@%#`, `#$?#`, `#@$?#`).
 - uBO-only extended-CSS exception form `#?@#`.
 - Non-ABP network options such as uBO `removeparam`, redirect/scriptlet options, and unknown options.
+- Negated value options (`~domain=`, `~csp=`, `~sitekey=`, ...): `~` negates only request types and flags.
 - Hosts-file lines (`0.0.0.0 host`).
 - HTML/error pages masquerading as lists.
 - Duplicate or malformed options, invalid header values, unsafe inline-style values, control characters, malformed regex envelopes, and over-limit rules.
