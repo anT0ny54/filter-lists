@@ -420,6 +420,11 @@ def valid_option(
     name, value = option.split("=", 1)
     if not name or name != name.strip() or any(char.isspace() for char in name):
         return False
+    # `~` negates a request type or a flag only; a value option (`~domain=`,
+    # `~csp=`) has no ABP meaning. Reject it here so the reject_unknown_options
+    # switch can never let it through as an unknown name.
+    if name.startswith("~"):
+        return False
     name = name.lower()
     if not value:
         return False
@@ -446,11 +451,22 @@ def valid_option(
     return False
 
 
+# Names that accept a `~` inverse. `match-case` is a plain flag with no inverse, so
+# `~match-case` is an unknown option, not a context error. Exception-only names are
+# included so that `~document` keeps its specific context reason.
+NEGATABLE_OPTION_NAMES = frozenset(TYPE_OPTIONS | EXCEPTION_ONLY_OPTIONS | {"third-party"})
+
+
 def _is_unknown_option(option: str, policy: dict[str, bool]) -> bool:
     """True when `option` names nothing ABP defines and unknown options are rejected."""
     option_name = option.split("=", 1)[0].casefold()
+    if "=" in option:
+        allowed = VALUE_OPTIONS
+    elif option_name.startswith("~"):
+        allowed = NEGATABLE_OPTION_NAMES
+    else:
+        allowed = PLAIN_OPTION_NAMES
     bare_name = option_name[1:] if option_name.startswith("~") else option_name
-    allowed = VALUE_OPTIONS if "=" in option else PLAIN_OPTION_NAMES
     return bare_name not in allowed and policy["reject_unknown_options"]
 
 
@@ -551,7 +567,6 @@ def _normalize_network_with_reason(rule: str, policy: dict[str, bool], parsed=No
         ):
             return None, "invalid-option-or-network-rule"
     return ("@@" if is_exception else "") + pattern_body + "$" + ",".join(sorted(normalized, key=str.casefold)), None
-
 
 
 def normalize_cosmetic(rule: str, rule_policy: dict[str, bool] | None = None, separator: str | None = None) -> str | None:
@@ -668,6 +683,19 @@ def _normalize_line(line: str, limit: int, policy: dict[str, bool], trusted_abp_
     return normalized, classification, reason
 
 
+def _prepare(raw: str, max_rule_length: int | None, rule_policy: dict[str, bool] | None):
+    """Clean one raw line and resolve the length limit and policy once.
+
+    Shared by every public entry point so cleaning and policy resolution
+    cannot drift between normalize_rule, normalize_rule_with_reason and
+    rejection_reason.
+    """
+    line = clean_line(raw)
+    limit = default_max_rule_length() if max_rule_length is None else max_rule_length
+    policy = load_rule_policy() if rule_policy is None else rule_policy
+    return line, limit, policy
+
+
 def normalize_rule(
     raw: str,
     *,
@@ -675,9 +703,7 @@ def normalize_rule(
     trusted_abp_features: bool = True,
     rule_policy: dict[str, bool] | None = None,
 ) -> str | None:
-    line = clean_line(raw)
-    limit = default_max_rule_length() if max_rule_length is None else max_rule_length
-    policy = load_rule_policy() if rule_policy is None else rule_policy
+    line, limit, policy = _prepare(raw, max_rule_length, rule_policy)
     return _normalize_line(line, limit, policy, trusted_abp_features)[0]
 
 
@@ -694,9 +720,7 @@ def normalize_rule_with_reason(
     The policy, length limit and classification are resolved once and shared
     between normalization and the rejection reason.
     """
-    line = clean_line(raw)
-    limit = default_max_rule_length() if max_rule_length is None else max_rule_length
-    policy = load_rule_policy() if rule_policy is None else rule_policy
+    line, limit, policy = _prepare(raw, max_rule_length, rule_policy)
     rule, classification, reason = _normalize_line(line, limit, policy, trusted_abp_features)
     if rule is not None:
         return rule, None
@@ -715,9 +739,7 @@ def rejection_reason(
     trusted_abp_features: bool = True,
     rule_policy: dict[str, bool] | None = None,
 ) -> str:
-    line = clean_line(raw)
-    limit = default_max_rule_length() if max_rule_length is None else max_rule_length
-    policy = load_rule_policy() if rule_policy is None else rule_policy
+    line, limit, policy = _prepare(raw, max_rule_length, rule_policy)
     return _rejection_reason(line, limit, policy, trusted_abp_features, None)
 
 

@@ -13,7 +13,7 @@ from config import (
     BUILDER_VERSION, DEFAULT_ANOMALY_MAX_BYTES_CHANGE_RATIO,
     DEFAULT_ANOMALY_MAX_REJECTION_RATE_CHANGE,
     DEFAULT_ANOMALY_MAX_RULE_COUNT_CHANGE_RATIO, DEFAULT_ANOMALY_MIN_LINES,
-    DEFAULT_SOURCE_QUALITY, load_rule_policy, sha256_file,
+    DEFAULT_SOURCE_QUALITY, load_rule_policy, remove_temporary_file, sha256_file,
 )
 from normalize import default_max_rule_length, normalize_rule_with_reason
 from health import build_source_reputation, default_outcomes_path, load_outcomes, record_outcomes
@@ -313,10 +313,7 @@ def write_report(path: Path, *, source_stats: dict, rule_stats: dict, elapsed_se
         # A failed write or rename must not leave a stale report beside the
         # last known-good report. Cleanup is best-effort and must not mask the
         # original persistence error.
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
+        remove_temporary_file(temporary)
     # Every run (including failed ones) contributes source outcomes to the
     # reputation history. This is separate from reports/history/, which only
     # ever holds successful anomaly baselines. Recorded after the reputation

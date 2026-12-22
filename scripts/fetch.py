@@ -13,8 +13,8 @@ import re
 import socket
 import subprocess
 import time
-from threading import Lock
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urljoin, urlsplit
 
 from config import BUILDER_VERSION, canonical_url, load_rule_policy, sha256_file, valid_url
@@ -128,7 +128,7 @@ HTML_ERROR_PAGE_RE = re.compile(
     # Keep the prefix horizontal: allowing `\s*` here also consumed newlines,
     # so multiline search retried from every line start and rescanned the
     # remaining body (quadratic on whitespace-heavy responses).
-    r"^[ \t\r\f\v\ufeff]*(?:<!doctype\b|<html\b|<head\b|HTTP/[0-9.]+\s+[45]\d\d)",
+    r"^[ \t\r\f\v\ufeff]*(?:<!doctype\b|<html\b|<head\b|<body\b|HTTP/[0-9.]+\s+[45]\d\d)",
     re.I | re.M,
 )
 
@@ -608,12 +608,14 @@ def include_urls(path: Path, base_url: str) -> list[str]:
         # later lines) are handled exactly as they are during normalization.
         with path.open(encoding="utf-8-sig", errors="strict") as source:
             for raw in source:
-                raw = clean_line(raw)
-                # Cheap substring gate: nearly every line in a 50 MiB list is
-                # not an include, so skip the regex for all of those.
+                # Cheap substring gate on the raw line: nearly every line in a
+                # 50 MiB list is not an include, so skip cleaning and the regex
+                # for all of those. clean_line() only trims whitespace and BOMs
+                # at the ends, which can neither create nor remove "!#", so
+                # gating before cleaning is equivalent.
                 if "!#" not in raw:
                     continue
-                match = INCLUDE_RE.match(raw)
+                match = INCLUDE_RE.match(clean_line(raw))
                 if not match:
                     continue
                 try:
@@ -696,6 +698,19 @@ def collect_sources(
         "budget_exhausted": False,
     }
 
+    def record_failure(url: str, depth: int, reason: str, size: int, path: str | None) -> None:
+        """Account for one failed source: counters, result record, failure list, log line."""
+        stats["failed"] += 1
+        if depth == 0:
+            stats["root_failed"] += 1
+        stats["results"].append({
+            "url": url, "depth": depth, "status": "failed",
+            "reason": reason, "bytes": size, "path": path,
+        })
+        if len(stats["failures"]) < 100:
+            stats["failures"].append({"url": url, "reason": reason, "depth": depth})
+        log(f"   [SKIP] {url[:110]} — {reason}")
+
     def record_unattempted(entries: list[tuple[str, int]], reason: str) -> None:
         """Record queued-but-never-attempted sources so accounting stays complete."""
         already_reported = {item.get("url") for item in stats["results"] if item.get("url")}
@@ -704,21 +719,7 @@ def collect_sources(
             if url in already_reported:
                 continue
             already_reported.add(url)
-            stats["failed"] += 1
-            if depth == 0:
-                stats["root_failed"] += 1
-            result = {
-                "url": url,
-                "depth": depth,
-                "status": "failed",
-                "reason": reason,
-                "bytes": 0,
-                "path": None,
-            }
-            stats["results"].append(result)
-            if len(stats["failures"]) < 100:
-                stats["failures"].append({"url": url, "reason": reason, "depth": depth})
-            log(f"   [SKIP] {url[:110]} — {reason}")
+            record_failure(url, depth, reason, 0, None)
 
     # One executor is reused for every wave of every batch; creating a fresh
     # pool per wave wasted thread-pool setup on multi-wave builds. Wave sizes
@@ -818,17 +819,7 @@ def collect_sources(
                         # A submit-time failure must not leak its budget
                         # reservation or stall wave accounting.
                         reserved_download_bytes -= request_limit
-                        stats["failed"] += 1
-                        if depth == 0:
-                            stats["root_failed"] += 1
-                        reason = f"submit-failed: {exc}"
-                        stats["results"].append({
-                            "url": url, "depth": depth, "status": "failed",
-                            "reason": reason, "bytes": 0, "path": str(target),
-                        })
-                        if len(stats["failures"]) < 100:
-                            stats["failures"].append({"url": url, "reason": reason, "depth": depth})
-                        log(f"   [SKIP] {url[:110]} — {reason}")
+                        record_failure(url, depth, f"submit-failed: {exc}", 0, str(target))
                         scheduled_count += 1
                         continue
                     futures[future] = (
@@ -932,22 +923,8 @@ def collect_sources(
                             stats["included_references"] += len(children)
                             discovered_children.extend((child, depth + 1) for child in children)
                     else:
-                        stats["failed"] += 1
-                        if depth == 0:
-                            stats["root_failed"] += 1
-                        reason = error or "invalid response"
-                        stats["results"].append({
-                            "url": url,
-                            "depth": depth,
-                            "status": "failed",
-                            "reason": reason,
-                            "bytes": size,
-                            "path": str(target),
-                        })
-                        if len(stats["failures"]) < 100:
-                            stats["failures"].append({"url": url, "reason": reason, "depth": depth})
+                        record_failure(url, depth, error or "invalid response", size, str(target))
                         target.unlink(missing_ok=True)
-                        log(f"   [SKIP] {url[:110]} — {reason}")
 
                 wave_start += scheduled_count
 

@@ -23,6 +23,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from config import remove_temporary_file
+
 OUTCOMES_FILENAME = "source-outcomes.json"
 OUTCOMES_SCHEMA = 1
 MAX_STORED_RUNS = 120
@@ -97,14 +99,6 @@ def _entry(generated_at: str, status: str, build_id: str, results: list[dict]) -
     }
 
 
-def _remove_temporary(path: str | Path) -> None:
-    """Best-effort cleanup that never masks the write/replace exception."""
-    try:
-        Path(path).unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 def _write_json_atomic(path: Path, payload: dict) -> None:
     """Write `payload` as JSON to `path` via a same-directory temp file and replace."""
     fd, temporary = tempfile.mkstemp(prefix="outcomes.", suffix=".tmp", dir=path.parent)
@@ -115,7 +109,7 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
         os.chmod(temporary, 0o644)
         os.replace(temporary, path)
     except Exception:
-        _remove_temporary(temporary)
+        remove_temporary_file(temporary)
         raise
 
 

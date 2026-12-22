@@ -23,6 +23,7 @@ POLICY_FILE = ROOT / "policies.yaml"
 CUSTOM_RULES = ROOT / "custom-rules.txt"
 
 
+@lru_cache(maxsize=4096)
 def _idna_ascii_hostname(hostname: str) -> str:
     """Return a standards-based ASCII form for a Unicode DNS hostname.
 
@@ -567,6 +568,14 @@ def load_config() -> BuildConfig:
         history_retention,
         quality_config,
     )
+
+
+def remove_temporary_file(path: str | Path) -> None:
+    """Best-effort removal of a temporary file. Never raises, so it cannot mask an error."""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def sha256_file(path: Path) -> str:
