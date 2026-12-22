@@ -1,6 +1,6 @@
 # Changelog
 
-Only the latest release is kept here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Only the latest release and the most recent modified log are kept here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [7.6.3] - 2026-12-12
 
@@ -25,13 +25,27 @@ Only the latest release is kept here. The format follows [Keep a Changelog](http
 - `scripts/fetch.py`: `_AddressPinCache.get_or_resolve` releases its per-host lock if the resolver raises an unexpected exception, instead of leaving a stale entry in the cache's bookkeeping. Ordinary DNS failures were already returned as results and are unaffected.
 - `tests/test_hardening.py`: docstring version reference updated.
 
-### Review and verification
+### Modified (2026-12-22 review pass 2)
 
-- Read every hand-written project file: all Python modules, both shell scripts, all three workflows, all four documentation files, the README, the CHANGELOG, the configuration files, and all 24 Python test files (23 test modules plus `_helpers.py`). Generated artifacts (`filters.txt`, `reports/`) were checked for structure and consistency; the README's published figures match `reports/latest.json`.
-- Symbol scan across `scripts/` and `tests/`: no unused imports, no unreferenced top-level definitions, and no production symbols used only by tests.
-- Unit suite: 364 tests run; 361 pass. The three failures are `tests/test_publish.py` hook-based cases (`test_branch_that_moves_again_during_retry_is_retried_again`, `test_gives_up_after_max_attempts`, `test_permanent_remote_rejection_is_not_retried`). The sandbox's git wrapper ignores repository hooks, so these cannot pass in this environment. They are environmental, not regressions.
-- `filters.txt` still carries the `v7.6.2` header and Build-ID from the previous build. `scripts/validate.py` reports `[VERSION]` and `[BUILD-ID]` errors against it until the list is regenerated with `scripts/merge.sh` (live network access required).
+No builder, policy, or source version was bumped. Runtime output is unchanged: `filters.txt`, the Build-ID, and the generated reports are identical to the previous build.
 
-### Action required
+#### Changed
 
-- Regenerate `filters.txt`, `sources.txt`, and `reports/` by running `scripts/merge.sh` with network access, then `python3 scripts/validate.py filters.txt`. The scheduled or push-triggered `update.yml` workflow performs this automatically.
+- `scripts/config.py`: `_idna_ascii_hostname` is memoized with `lru_cache`. Each URL, redirect, and include was re-running UTS #46 processing for hostnames that repeat across a build. The function is pure, so results are unchanged.
+- `scripts/fetch.py`: stdlib imports are ordered alphabetically (`pathlib` before `threading`).
+- `README.md`: the paragraph on marker text in CSS attributes overstated the behavior. A marker inside a selector body after a real separator (`example.com##div[data-x="#$#"]`) is ordinary element hiding. A marker before the first real separator is classified as a snippet and rejected, which changes only the rejection reason text.
+
+#### Fixed
+
+- `tests/test_fetch.py`: the comment above `test_global_budget_queues_sources_instead_of_marking_them_failed` described a budget that does not match the test (it says "1-byte-sized reservations"; the test uses a 256-byte global budget and 64-byte per-request caps).
+- `tests/test_normalize.py`: missing blank line before `test_c1_unicode_controls_are_rejected_in_all_rule_shapes`.
+
+#### Verification
+
+- Full review of all 72 repository files: every script, workflow, configuration file, document, and test module was read. The 6.5 MB `filters.txt` and the report JSON files were checked programmatically, not line by line.
+- AST scan for unused imports and unreferenced top-level definitions: none.
+- Production-reference scan for every top-level symbol in `scripts/`: none unused.
+- `unittest discover`: 368 tests. The 3 `test_publish.py` hook cases fail in sandboxes that ignore git hooks (see README); the other 365 pass.
+- `scripts/validate.py filters.txt`: 144,305 accepted rules, 0 errors.
+- Probes: about 50 network and cosmetic rule shapes confirmed that accepted rules are idempotent and that rejection reasons match the documented grammar. Source-reputation same-day compaction and UTC-offset ordering behave as documented.
+- Known limitation, not changed: cosmetic separator classification uses the leftmost marker, so a marker placed before the first real separator changes only the rejection reason.

@@ -23,7 +23,7 @@ The compiler accepts documented ABP syntax and rejects unsupported engine-specif
 ### Supported
 
 - Network blocking and exception filters.
-- ABP request types (including `webbundle`) and their `~` inverse forms; `elemhide`, `generichide`, and `genericblock` are exception-only. `document` is also exception-only except for ABP's documented `$addheader=...,document` blocking-rule case. None of these exception-only options has a `~` inverse.
+- ABP request types (including `webbundle`) and their `~` inverse forms (`match-case` has no inverse; `~match-case` is reported as `unknown-option`); `elemhide`, `generichide`, and `genericblock` are exception-only. `document` is also exception-only except for ABP's documented `$addheader=...,document` blocking-rule case. None of these exception-only options has a `~` inverse.
 - `domain=`, `sitekey=`, `csp=`, and ABP `rewrite=`.
 - `header=` response-header matching.
 - `addheader=` header injection, including the documented `document` targeting case.
@@ -45,7 +45,7 @@ Input lines are trimmed of surrounding whitespace and a leading byte-order mark 
 - Inline `{...}` style blocks on exception (`#@#`), snippet (`#$#`), or snippet-exception (`#@$#`) rules.
 - ABP extended pseudo-classes (`:-abp-has()`, `:-abp-contains()`, `:-abp-properties()`, `:has-text()`, `:xpath()`) outside `#?#`. Without the extended-CSS separator they are not evaluated by ABP engines.
 - AdGuard-only cosmetic extensions.
-- Non-ABP network options such as `removeparam`, redirect/scriptlet options, and unknown options.
+- Non-ABP network options such as `removeparam`, redirect/scriptlet options, and unknown options. Negated value options (`~domain=`, `~csp=`, `~sitekey=`, ...) are always rejected, whatever the unknown-option switch says, because `~` only negates request types and flags.
 - Hosts-file syntax. This is not configurable: `rules.reject_hosts_format` and `rules.reject_html_error_pages` must stay `true` in `policies.yaml`, because the builder cannot emit those lines as ABP rules and a configuration that turns the gates off is refused at load time.
 - HTML/error pages masquerading as filter lists.
 - Malformed, duplicate, unsafe, or over-limit rules, including empty option-list tokens and repeated unescaped `$` delimiters; escaped literal dollars and `$` anchors in complete regex filters remain valid. Rules containing a byte-order mark (U+FEFF) after the first character are also rejected.
@@ -87,6 +87,7 @@ The builder currently enforces the following:
 
 - **Single-source configuration:** policy limits are loaded from `policies.yaml`.
 - **Strict configuration validation:** duplicate YAML mapping keys, unknown keys in `policies.yaml` (including every `rules:` switch) and `sources.yaml`, wrong value types, contradictory rule switches (including turning off the hosts-file or HTML error-page gates), and a mismatched policy `version`/`profile` fail the build immediately with a clean `[ERROR] Configuration` message, before any download starts.
+- **HTML/error-page rejection:** fetch validation recognizes line-start `<!doctype>`, `<html>`, `<head>`, and `<body>` markers, including body-only denial pages that omit a document wrapper but contain filter-looking text. The line classifier also rejects HTML structural tags, so these responses cannot be normalized into published rules.
 - **Authoritative source registry:** `sources.yaml` is the only source registry; `sources.txt` is generated as a compatibility mirror containing one explanatory comment header followed by the enabled source URLs (it is not a URL-only file).
 - **Bounded includes:** malformed include references (including invalid URL authorities) are skipped without aborting discovery of later valid includes. Relative `!#include` references are resolved against the final URL that served the parent list, so redirects do not incorrectly rebase child paths to the pre-redirect URL. `download()` returns a tuple-compatible `DownloadResult`: unpacking, indexing, length, and tuple equality retain the three-item `(ok, reason, transferred_bytes)` contract, while the `effective_url` attribute exposes the canonical final response URL. Older tuple-only downloader adapters remain supported; because a plain three-item tuple cannot carry redirect metadata, their relative includes fall back to the originally requested URL. Include depth, total source traversal, and download budgets are enforced globally. Before a request is scheduled, its worst-case byte allocation is reserved against the remaining global budget and the transfer is limited to that allocation. The fetcher requests identity encoding and does not auto-decompress response bodies, so compressed payloads cannot expand past the byte cap; a server that ignores identity encoding is rejected based on its `Content-Encoding` response header. Response headers are parsed once per redirect hop. Only final 2xx responses are accepted: supported redirects are validated hop-by-hop, while unsolicited `206 Partial Content` and other non-success statuses (including non-redirect 3xx) are rejected. Curl 8.4.0 or newer is required for size-limit enforcement on responses with unknown length; older versions are rejected before any network request. Transferred bytes count against the budget for accepted, rejected, partially failed, and retried attempts; each retry is a separate bounded transfer, so an overwritten partial file cannot erase bytes already received. After each concurrent wave finishes, unused request reservations are released; the global budget is reported exhausted only when actual transferred bytes have consumed the ceiling and eligible, unattempted work remains (an include blocked by the source-count limit is not a byte-budget failure).
 - **Correct source health:** the health ratio is calculated from configured root sources; nested includes cannot inflate it.
@@ -96,7 +97,7 @@ The builder currently enforces the following:
 - **Canonical source identity:** scheme/host normalization, literal `.` / `..` path-segment normalization (matching curl's outgoing request path), and fragment removal are used for source identity and include-cycle detection. Percent-encoded path segments remain distinct. Already-visited include targets are ignored before the source cap is evaluated, so an include cycle cannot falsely trigger the global source limit; only genuinely new canonical targets count toward that cap.
 - **Deterministic rule output and identity:** normalization, sorting, deduplication, and Build-ID generation are deterministic. `filters.txt` also contains a `Last updated` timestamp, while `reports/latest.json` records `generated_at` and `build_seconds`; those operational fields intentionally vary between runs.
 - **Full Build-ID validation:** `validate.py` recomputes the build identity from the active configuration and normalized rules, rejects duplicate metadata headers and out-of-order/noncanonical rules, and rejects all six recognized `!#` directives (`!#include`, `!#if`, `!#else`, `!#endif`, `!#safari`, and `!#end`) in generated output. Oversized decimal count headers are compared without unbounded integer conversion, so malformed metadata produces a normal validation error rather than a traceback. On invalid files, the validator retains and prints at most the first 100 diagnostic messages while still counting every error and returning a failing status.
-- **Separator-aware feature gating:** `#$#` snippet execution, `header=` and `addheader=` are detected from the parsed rule. `#@$#` snippet exceptions are not trust-gated. Marker text inside a CSS attribute (for example `div[data-x="#$#"]`) is ordinary element hiding and is not treated as a restricted feature.
+- **Separator-aware feature gating:** `#$#` snippet execution, `header=` and `addheader=` are detected from the parsed rule. `#@$#` snippet exceptions are not trust-gated. Marker text inside the selector body of a rule that has a real separator (for example `example.com##div[data-x="#$#"]`) is ordinary element hiding and is not treated as a restricted feature. A marker that appears before the first real separator (for example `div[data-x="#$#"]##.ad`, whose prefix is not a valid domain) is read as the leftmost marker, so it is classified as a snippet and rejected; the rule is invalid either way, and only the reason text differs.
 - **Strict grammar validation:** malformed options, unsupported procedural syntax, unsafe inline styles, malformed regex envelopes, C0/C1 control characters, interior byte-order marks, and over-limit rules are rejected.
 - **Single-pass line cleaning:** normalization trims whitespace and leading BOMs once, then passes the cleaned value to the internal classifier. The public `classify()` interface still accepts and cleans raw input.
 - **Detailed diagnostics:** rejection reasons, per-source statistics, SHA-256 hashes, fetch failures, and anomaly information are retained. Network-rule rejection reasons come from one validator, so the reason recorded in a report is always the same one `rejection_reason()` returns. Cosmetic reasons are derived from the leftmost separator, so marker text inside a selector (for example `div[data-x="#%#"]`) never changes the reason. If a source read or hash operation fails, only lines actually observed are included in aggregate counters; an unreadable empty file still carries a per-file error without a fabricated input/rejection line. A post-download hash read failure is recorded as a failed source instead of aborting the build.
@@ -166,7 +167,7 @@ The shipped registry enables 32 root sources (AdGuard Annoyances is present but 
 
 EasyList and EasyPrivacy are `required: true`; all others are optional and only count toward the root-source success ratio. Root-source health is judged by download success; rule yield is checked separately by the [source-quality gate](#-source-quality).
 
-**AdGuard Annoyances is disabled** (`enabled: false` in `sources.yaml`): its uBlock build yielded 1 accepted rule from 2,743 lines under the strict-ABP profile. No ABP-compatible upstream variant was verified (no network access during the change), so re-enable it only after finding one.
+**AdGuard Annoyances is disabled** (`enabled: false` in `sources.yaml`): its uBlock build yielded 1 accepted rule from 2,743 lines under the strict-ABP profile. No ABP-compatible upstream URL is currently configured, so keep it disabled unless such a source is verified.
 
 To disable a source:
 
@@ -263,6 +264,8 @@ The workflows currently use GitHub-hosted `ubuntu-latest` runners. If they are m
 
 ## 🧪 Verification coverage
 
+Latest repository verification (2026-12-22, review pass; builder `v7.6.3`, list output unchanged): `python -m unittest discover -s tests -p 'test_*.py'` runs **368 tests**. In a sandbox that ignores git hooks, the three hook-based cases in `tests/test_publish.py` fail as described above, so **365 pass** there; on a normal git installation all 368 pass. `pyflakes` and `py_compile` report no issues. The checked-in `filters.txt` passes `scripts/validate.py` with **144,305 accepted rules and zero errors**.
+
 The repository test suite covers:
 
 - parser classification, including raw-input/pre-cleaned equivalence for network and cosmetic rules, comments/directives, whitespace/BOM, hosts/HTML errors, hash comments, and blank lines
@@ -284,7 +287,7 @@ The repository test suite covers:
 - staged-output publication and failed-report baseline handling
 - per-source quality gate and failed-run source-outcome history
 - UTC-day outcome-history compaction across timestamp offsets, with malformed and out-of-range timestamps preserved as separate observations
-- download validation (binary data, HTML/error pages, empty files, and bounded 1 MiB streaming reads for multi-megabyte files)
+- download validation (binary data, HTML/error pages including body-only responses, empty files, and bounded 1 MiB streaming reads for multi-megabyte files)
 - download-byte accounting and per-request reservations across rejected responses and partial transfer failures, including chunked bodies with unknown size, plus reuse of unused concurrent reservations before global-budget cutoff
 - compressed response rejection when servers ignore identity encoding
 - valid CSS hex color lengths in inline-style declarations
@@ -318,16 +321,16 @@ The repository test suite covers:
 
 Download success does not mean a source contributes rules, so each build also evaluates rule yield per source. The **effective rejection rate** is the share of rule lines (input lines minus comments, blanks, and directives) that the strict-ABP profile rejected. With the shipped policy, sources of at least 100 lines at or above 30% are reported as `warning` and at or above 90% as `critical` in `reports/latest.json` (`source_quality`) and in the build log. They are advisory unless `source_quality.fail_on_critical: true`.
 
-Snapshot from the newest checked-in report (`reports/latest.json`, generated 2026-12-10 18:04:08 UTC by builder v7.6.2): 32/32 root sources OK, 217,114 input lines, 187,509 accepted, 165,171 unique rules, overall rejection rate 13.64%. The only source flagged by the quality gate is AdGuard Ukrainian (`warning`, 32.74% effective rejection rate).
+Snapshot from the newest checked-in report (`reports/latest.json`, generated 2026-12-21 10:29:22 UTC by builder v7.6.3): 32/32 root sources OK, 191,005 input lines (including 3 custom-rule lines), 161,739 accepted, 144,305 unique rules, and 29,266 rejected (15.32% overall rejection rate). The only source flagged by the quality gate is AdGuard Ukrainian (`warning`, 32.73% effective rejection rate).
 
 | Source | Input lines | Accepted | Rejection rate* | Main rejection reasons |
 |---|---:|---:|---:|---|
-| AdGuard Ukrainian | 5,328 | 3,572 | 32.96% | `unknown-option` (1,605), `ubo-only-syntax` (122) |
-| AdGuard Social Media | 33,379 | 23,892 | 28.42% | `ubo-only-syntax` (7,727), `unknown-option` (698) |
-| AdGuard Turkish | 6,932 | 5,333 | 23.07% | `ubo-only-syntax` (791), `invalid-cosmetic-rule` (502) |
-| AdGuard Russian | 6,730 | 5,342 | 20.62% | `ubo-only-syntax` (624), `unknown-option` (592) |
-| AdGuard Base | 44,178 | 35,857 | 18.84% | `ubo-only-syntax` (4,997), `unknown-option` (1,438) |
-*The table shows the five highest plain rejection rates among sources meeting the 100-line quality-gate minimum; this rate is the share of all input lines rejected (comments included). The quality gate uses effective rejection rate, excluding comments, blanks and directives; AdGuard Ukrainian's effective rate is 32.74%.
+| AdGuard Ukrainian | 5,333 | 3,576 | 32.95% | `unknown-option` (1,605), `ubo-only-syntax` (123) |
+| AdGuard Social Media | 33,840 | 24,230 | 28.40% | `ubo-only-syntax` (7,838), `unknown-option` (700) |
+| AdGuard Turkish | 6,938 | 5,338 | 23.06% | `ubo-only-syntax` (792), `invalid-cosmetic-rule` (502) |
+| AdGuard Russian | 6,708 | 5,320 | 20.69% | `ubo-only-syntax` (630), `unknown-option` (588) |
+| AdGuard Base | 44,223 | 35,766 | 19.12% | `ubo-only-syntax` (5,047), `unknown-option` (1,472) |
+*The table shows the five highest plain rejection rates among sources meeting the 100-line quality-gate minimum; this rate is the share of all input lines rejected (comments included). The quality gate uses effective rejection rate, excluding comments, blanks and directives; AdGuard Ukrainian's effective rate is 32.73%.
 
 Most EasyList-family sources reject under 5% of lines (mostly comments). Rejection of AdGuard/uBO-only syntax is intentional under the strict-ABP policy. Figures change with every upstream update; consult `reports/latest.json`.
 
