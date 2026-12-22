@@ -1,7 +1,7 @@
 {
   "schema": 5,
   "status": "success",
-  "generated_at": "2026-12-22T10:20:47.607304+00:00",
+  "generated_at": "2026-12-22T10:21:34.087249+00:00",
   "builder": "Filter-Lists v7.6.3",
   "profile": "strict-abp",
   "build_id": "4fb8bd9d54823a74b7615b98b0e63bf044d86f3ef7fda65119f01e6c8c7a1f12",
@@ -1163,7 +1163,7 @@
   },
   "anomalies": {
     "enabled": true,
-    "baseline": "e919e722dd8ac2f5f00ffb92f724d7de8fc1c5248d821ae15d6daefa20128780",
+    "baseline": "4fb8bd9d54823a74b7615b98b0e63bf044d86f3ef7fda65119f01e6c8c7a1f12",
     "count": 0,
     "critical_count": 0,
     "warning_count": 0,
@@ -1171,5 +1171,5 @@
     "fail_on_warning": false,
     "enforced_failure": false
   },
-  "build_seconds": 8.743
+  "build_seconds": 6.714
 }
