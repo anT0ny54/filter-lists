@@ -1059,8 +1059,9 @@ class FetchBudgetWaveTests(unittest.TestCase):
 
     @unittest.skipUnless(curl_stream_limits_available(), "curl >= 8.4.0 required for transfer-limit integration tests")
     def test_global_budget_queues_sources_instead_of_marking_them_failed(self):
-        # Use unique paths that all resolve to the same fixture, while the
-        # global budget allows only two 1-byte-sized reservations at once.
+        # Unique paths that all resolve to the same fixture. The 256-byte global
+        # budget only admits a few 64-byte reservations at once, so the rest
+        # must queue rather than fail.
         urls = [self.base + f"/child.txt?source={i}" for i in range(5)]
         started = time.monotonic()
         with self.allow_local_fixture_fetch():

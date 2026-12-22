@@ -69,6 +69,10 @@ class DownloadValidationTests(unittest.TestCase):
     def test_html_lookalike_tags_are_not_rejected(self):
         self.assertEqual(self._check(b"<header-ish>\n||example.com^\n||b.example^\n"), (True, ""))
 
+    def test_body_only_html_error_page_is_rejected(self):
+        body = b"<body>Access denied</body>\n||filter.example^\n||other.example^\n"
+        self.assertEqual(self._check(body), (False, "html-or-error-page"))
+
     def test_whitespace_only_is_empty(self):
         self.assertEqual(self._check(b" \n" * 20), (False, "empty"))
 

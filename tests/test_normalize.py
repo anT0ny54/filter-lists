@@ -2,6 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import config
 from normalize import normalize_rule, normalize_rule_with_reason, rejection_reason, valid_option
 
 class NormalizeTests(unittest.TestCase):
@@ -65,6 +66,7 @@ class NormalizeTests(unittest.TestCase):
                     self.assertEqual(rejection_reason(rule), "invalid-option-value")
         allowed = "||example.com^$addheader=X-Example:value"
         self.assertEqual(normalize_rule(allowed), allowed)
+
     def test_c1_unicode_controls_are_rejected_in_all_rule_shapes(self):
         for control in ("\x80", "\x81", "\x85", "\x9f"):
             rules = (
@@ -86,6 +88,29 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(normalize_rule(r"||example.com/path\|part"), r"||example.com/path\|part")
         self.assertIsNone(normalize_rule("https://example.com/a|b"))
         self.assertIsNone(normalize_rule("|||example.com"))
+
+    def test_negated_plain_flag_is_an_unknown_option(self):
+        # match-case is a flag with no inverse; ~match-case names nothing ABP defines.
+        self.assertEqual(rejection_reason("||a.example^$~match-case"), "unknown-option")
+        self.assertEqual(rejection_reason("||a.example^$~document"), "context-invalid-option")
+        self.assertEqual(normalize_rule("||a.example^$match-case"), "||a.example^$match-case")
+        self.assertEqual(normalize_rule("||a.example^$~third-party"), "||a.example^$~third-party")
+
+    def test_negated_value_option_is_rejected_even_when_unknown_options_are_allowed(self):
+        # `~` only negates request types and flags. A negated value option has
+        # no ABP meaning and must never be emitted, whatever the unknown-option
+        # switch says (previously it slipped through when that switch was off).
+        permissive = {**config.load_rule_policy(), "reject_unknown_options": False}
+        for rule in ("||a.example^$~domain=x", "||a.example^$~csp=abc", "||a.example^$~sitekey=abc"):
+            with self.subTest(rule=rule):
+                self.assertIsNone(normalize_rule_with_reason(rule, rule_policy=permissive)[0])
+                self.assertIsNone(normalize_rule(rule))
+                self.assertEqual(rejection_reason(rule), "invalid-option-value")
+
+    def test_unknown_plain_value_option_still_follows_the_switch(self):
+        permissive = {**config.load_rule_policy(), "reject_unknown_options": False}
+        self.assertEqual(normalize_rule("||a.example^$foo=bar", rule_policy=permissive), "||a.example^$foo=bar")
+        self.assertIsNone(normalize_rule("||a.example^$foo=bar"))
 
     def test_option_whitespace_is_rejected(self):
         self.assertIsNone(normalize_rule("||example.com^$script, image"))

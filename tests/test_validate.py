@@ -1,4 +1,3 @@
-import hashlib
 import sys
 import tempfile
 import unittest
@@ -7,12 +6,15 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from _helpers import load_script, run_validate  # noqa: E402
+from _helpers import load_script, run_validate, signed_list_lines  # noqa: E402
 
 validate = load_script("validate.py", "validate")
 
-from config import BUILDER_VERSION, config_fingerprint, load_config, source_manifest_sha256  # noqa: E402
-from normalize import normalize_rule  # noqa: E402
+
+def _write_lines(directory, lines):
+    path = Path(directory) / "filters.txt"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 
 
 class ValidateSortednessTests(unittest.TestCase):
@@ -23,32 +25,18 @@ class ValidateSortednessTests(unittest.TestCase):
     full sort key rather than casefold() alone."""
 
     def _run(self, rule_order):
-        config = load_config()
-        rules = {normalize_rule(r) for r in rule_order}
-        self.assertEqual(len(rules), len(rule_order), "fixture rules must normalize to distinct values")
-        canonical_order = sorted(rules, key=lambda x: (x.casefold(), x))
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + "\n".join(canonical_order)).encode()
-        ).hexdigest()
-        lines = [
-            "! Title: Test",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            f"! Total rules: {len(rules)}",
-            "!",
-            *rule_order,
-        ]
+        from normalize import normalize_rule
+
+        self.assertEqual(len({normalize_rule(r) for r in rule_order}), len(rule_order),
+                         "fixture rules must normalize to distinct values")
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            path = _write_lines(tmp, signed_list_lines(rule_order))
             return run_validate(validate, path)
 
     def test_tie_break_violation_within_same_casefold_is_flagged(self):
         # Correct order per merge.py's (casefold, x) key is ["||A-rule.example^", "||a-rule.example^"]
         # (uppercase sorts first). Writing them the other way around only
-        # differs in the tie-break, so a casefold()-only comparison would
-        # miss it.
+        # differs in the tie-break, so a casefold()-only comparison would miss it.
         exit_code, output = self._run(["||a-rule.example^", "||A-rule.example^"])
         self.assertIn("[UNSORTED]", output)
         self.assertEqual(exit_code, 1)
@@ -62,8 +50,7 @@ class ValidateSortednessTests(unittest.TestCase):
 class ValidateReadFailureTests(unittest.TestCase):
     def test_unreadable_filter_file_is_reported_without_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("! minimally populated fixture\n", encoding="utf-8")
+            path = _write_lines(tmp, ["! minimally populated fixture"])
             original_open = Path.open
 
             def fail_target_open(candidate, *args, **kwargs):
@@ -79,25 +66,11 @@ class ValidateReadFailureTests(unittest.TestCase):
         self.assertNotIn("Traceback", output)
 
     def test_unreadable_build_input_is_reported_without_traceback(self):
-        config = load_config()
-        build_id = "a" * 64
-        lines = [
-            "! Title: Test",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            "! Total rules: 1",
-            "!",
-            "||read-error.example^",
-        ]
+        lines = signed_list_lines(["||read-error.example^"], build_id="a" * 64)
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            with patch.object(
-                validate,
-                "config_fingerprint",
-                side_effect=OSError("simulated configuration read error"),
-            ):
+            path = _write_lines(tmp, lines)
+            with patch.object(validate, "config_fingerprint",
+                              side_effect=OSError("simulated configuration read error")):
                 exit_code, output = run_validate(validate, path)
 
         self.assertEqual(exit_code, 1)
@@ -108,48 +81,27 @@ class ValidateReadFailureTests(unittest.TestCase):
 class ValidateMetadataHeaderTests(unittest.TestCase):
     """Each required metadata header may appear at most once."""
 
-    def _write(self, extra_headers):
-        config = load_config()
-        rule = "||dup-header.example^"
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
-        ).hexdigest()
-        lines = [
-            "! Title: Test",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            *extra_headers,
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            "! Total rules: 1",
-            "!",
-            rule,
-        ]
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = Path(tmp.name) / "filters.txt"
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return path
+    RULE = "||dup-header.example^"
+
+    def _run(self, extra_headers):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_lines(tmp, signed_list_lines([self.RULE], extra_headers=extra_headers))
+            return run_validate(validate, path)
 
     def test_duplicate_total_rules_header_is_rejected(self):
-        exit_code, output = run_validate(validate, self._write(["! Total rules: 1"]))
+        exit_code, output = self._run(["! Total rules: 1"])
         self.assertIn("[METADATA]", output)
         self.assertEqual(exit_code, 1)
 
     def test_duplicate_build_id_header_is_rejected(self):
-        config = load_config()
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + normalize_rule("||dup-header.example^")).encode()
-        ).hexdigest()
-        exit_code, output = run_validate(validate, self._write([f"! Build-ID: {build_id}"]))
+        build_id = signed_list_lines([self.RULE])[2].split(": ", 1)[1]
+        exit_code, output = self._run([f"! Build-ID: {build_id}"])
         self.assertIn("[METADATA]", output)
         self.assertEqual(exit_code, 1)
 
     def test_duplicate_source_manifest_header_is_rejected(self):
-        config = load_config()
-        exit_code, output = run_validate(
-            validate,
-            self._write([f"! Source manifest SHA-256: {source_manifest_sha256(config)}"]),
-        )
+        manifest = signed_list_lines([self.RULE])[3].split(": ", 1)[1]
+        exit_code, output = self._run([f"! Source manifest SHA-256: {manifest}"])
         self.assertIn("[METADATA]", output)
         self.assertEqual(exit_code, 1)
 
@@ -157,8 +109,7 @@ class ValidateMetadataHeaderTests(unittest.TestCase):
 class ValidateOversizedMetadataTests(unittest.TestCase):
     def test_oversized_total_count_is_reported_without_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("! Total rules: " + "9" * 5000 + "\n", encoding="utf-8")
+            path = _write_lines(tmp, ["! Total rules: " + "9" * 5000])
             exit_code, output = run_validate(validate, path)
 
         self.assertEqual(exit_code, 1)
@@ -167,23 +118,8 @@ class ValidateOversizedMetadataTests(unittest.TestCase):
         self.assertNotIn("Traceback", output)
 
     def test_leading_zero_count_keeps_existing_decimal_semantics(self):
-        config = load_config()
-        rule = "||leading-zero-count.example^"
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
-        ).hexdigest()
-        lines = [
-            "! Title: Test",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            "! Total rules: 0001",
-            "!",
-            rule,
-        ]
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            path = _write_lines(tmp, signed_list_lines(["||leading-zero-count.example^"], total="0001"))
             exit_code, output = run_validate(validate, path)
 
         self.assertEqual(exit_code, 0, output)
@@ -191,23 +127,9 @@ class ValidateOversizedMetadataTests(unittest.TestCase):
 
 class ValidateErrorOutputLimitTests(unittest.TestCase):
     def test_large_error_sets_keep_first_100_messages_but_count_every_error(self):
-        config = load_config()
         rule = "||duplicate-output-limit.example^"
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
-        ).hexdigest()
-        lines = [
-            "! Title: Error output limit fixture",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            "! Total rules: 1",
-            "!",
-            *([rule] * 150),
-        ]
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            path = _write_lines(tmp, signed_list_lines([rule] * 150, total=1))
             exit_code, output = run_validate(validate, path)
 
         self.assertEqual(exit_code, 1)
@@ -218,11 +140,6 @@ class ValidateErrorOutputLimitTests(unittest.TestCase):
 
 class ValidateDirectiveTests(unittest.TestCase):
     def test_known_list_directives_are_rejected_from_generated_output(self):
-        config = load_config()
-        rule = "||directive-output.example^"
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
-        ).hexdigest()
         directives = [
             "!#include https://example.invalid/extra.txt",
             "!#if adblock",
@@ -231,19 +148,8 @@ class ValidateDirectiveTests(unittest.TestCase):
             "!#safari",
             "!#end",
         ]
-        lines = [
-            "! Title: Test",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            "! Total rules: 1",
-            "!",
-            *directives,
-            rule,
-        ]
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            path = _write_lines(tmp, signed_list_lines(["||directive-output.example^"], body_before=directives))
             exit_code, output = run_validate(validate, path)
 
         self.assertEqual(exit_code, 1)
@@ -251,29 +157,15 @@ class ValidateDirectiveTests(unittest.TestCase):
         self.assertNotIn("Traceback", output)
 
 
-
 class ValidateIndentedCommentTests(unittest.TestCase):
     """Only unindented `!` lines are headers/comments; indented ones must be checked."""
 
     def test_indented_comment_like_line_is_reported_not_skipped(self):
-        config = load_config()
-        rule = "||indent-check.example^"
-        build_id = hashlib.sha256(
-            (config_fingerprint(config) + "\n" + normalize_rule(rule)).encode()
-        ).hexdigest()
-        lines = [
-            "! Title: Test",
-            f"! Version: v{BUILDER_VERSION}-{build_id[:12]}",
-            f"! Build-ID: {build_id}",
-            f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
-            "! Total rules: 1",
-            "!",
-            "  ! indented comment that must not be skipped",
-            rule,
-        ]
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "filters.txt"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            path = _write_lines(tmp, signed_list_lines(
+                ["||indent-check.example^"],
+                body_before=["  ! indented comment that must not be skipped"],
+            ))
             exit_code, output = run_validate(validate, path)
         self.assertEqual(exit_code, 1)
         self.assertIn("[INVALID] line 7", output)

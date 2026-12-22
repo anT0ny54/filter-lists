@@ -97,3 +97,37 @@ def curl_stream_limits_available() -> bool:
         return bool(match) and tuple(int(part) for part in match.groups()) >= (8, 4, 0)
     except Exception:
         return False
+
+
+def signed_list_lines(rules, *, extra_headers=(), body_before=(), total=None,
+                      build_id=None, version_hash=None):
+    """Return filters.txt-shaped lines whose Build-ID matches the active configuration.
+
+    Mirrors the formula validate.py recomputes: the Build-ID covers the config
+    fingerprint and the sorted unique normalized rules. Pass `build_id` or
+    `version_hash` to produce a deliberately wrong header for negative tests,
+    `extra_headers` to duplicate a header, and `body_before` to insert lines
+    between the header block and the rules.
+    """
+    from config import BUILDER_VERSION, build_identity, config_fingerprint, load_config, source_manifest_sha256
+    from normalize import normalize_rule, rule_sort_key
+
+    config = load_config()
+    if build_id is None:
+        unique = sorted({normalize_rule(rule) for rule in rules}, key=rule_sort_key)
+        build_id = build_identity(config_fingerprint(config), unique)
+    if version_hash is None:
+        version_hash = build_id[:12]
+    if total is None:
+        total = len(rules)
+    return [
+        "! Title: Test",
+        f"! Version: v{BUILDER_VERSION}-{version_hash}",
+        f"! Build-ID: {build_id}",
+        *extra_headers,
+        f"! Source manifest SHA-256: {source_manifest_sha256(config)}",
+        f"! Total rules: {total}",
+        "!",
+        *body_before,
+        *rules,
+    ]
