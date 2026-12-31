@@ -82,6 +82,67 @@ class OutcomeHistoryTests(unittest.TestCase):
             self.assertEqual(loaded[0]["outcomes"], {})
             self.assertFalse(set_outcome_status(path, "2026-10-01T00:00:00+00:00", "failed"))
 
+    def test_unsupported_outcome_schema_bootstraps_history_and_is_not_mutated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = root / "history"
+            history.mkdir()
+            (history / "legacy.json").write_text(json.dumps({
+                "status": "success",
+                "generated_at": "2026-10-01T00:00:00+00:00",
+                "build_id": "legacy",
+                "sources": {"results": [{"url": URL, "status": "ok"}]},
+            }), encoding="utf-8")
+            path = root / "source-outcomes.json"
+            unsupported = {
+                "schema": 2,
+                "runs": [{
+                    "generated_at": "2026-10-02T00:00:00+00:00",
+                    "status": "success",
+                    "build_id": "future",
+                    "outcomes": {URL: True},
+                }],
+            }
+            path.write_text(json.dumps(unsupported), encoding="utf-8")
+
+            loaded = load_outcomes(path, history)
+            self.assertEqual([run["build_id"] for run in loaded], ["legacy"])
+            recorded = record_outcomes(
+                path,
+                history_dir=history,
+                generated_at="2026-10-03T00:00:00+00:00",
+                status="success",
+                build_id="current",
+                results=[{"url": URL, "status": "ok"}],
+            )
+            self.assertFalse(recorded)
+            self.assertFalse(set_outcome_status(path, "2026-10-02T00:00:00+00:00", "failed"))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), unsupported)
+
+    def test_malformed_outcome_values_are_ignored_not_coerced_to_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "source-outcomes.json"
+            valid_other = "https://example.test/valid"
+            path.write_text(json.dumps({"schema": 1, "runs": [
+                {"generated_at": "2026-10-01T00:00:00+00:00", "status": "success",
+                 "build_id": "a", "outcomes": {URL: "false", valid_other: True, "": False}},
+                {"generated_at": "2026-10-02T00:00:00+00:00", "status": "failed",
+                 "build_id": "b", "outcomes": {URL: False}},
+            ]}), encoding="utf-8")
+
+            loaded = load_outcomes(path, None)
+            self.assertEqual(loaded[0]["outcomes"], {valid_other: True})
+            self.assertEqual(loaded[1]["outcomes"], {URL: False})
+            reputation = build_source_reputation(
+                root / "history", [{"url": URL, "status": "ok"}],
+                generated_at="2026-10-03T00:00:00+00:00", runs=loaded,
+            )[URL]
+            self.assertEqual(
+                (reputation["observations"], reputation["successes"], reputation["failures"]),
+                (2, 1, 1),
+            )
+
     def test_outcome_cleanup_failure_does_not_mask_original_persistence_error(self):
         original_unlink = Path.unlink
 

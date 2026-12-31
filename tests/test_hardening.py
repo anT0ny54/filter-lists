@@ -8,7 +8,7 @@ import json
 import random
 import tempfile
 import time
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock, Thread
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -328,6 +328,165 @@ class DnsPinCacheTests(unittest.TestCase):
         self.assertTrue(first[1].startswith("dns-resolution-failed"))
         self.assertEqual(second, first)
         self.assertEqual(resolver.call_count, 1)
+
+    def test_unexpected_resolver_error_releases_idle_per_key_lock(self):
+        cache = fetch._AddressPinCache()
+        key = ("resolver-error-cleanup.example", 443)
+
+        def fail():
+            raise RuntimeError("unexpected resolver failure")
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected resolver failure"):
+            cache.get_or_resolve(key, fail)
+
+        self.assertNotIn(key, cache._key_locks)
+        self.assertNotIn(key, cache._key_lock_users)
+        self.assertEqual(cache.get_or_resolve(key, lambda: ("93.184.216.34", "")),
+                         ("93.184.216.34", ""))
+
+    def test_all_waiters_release_lock_when_every_resolver_raises(self):
+        cache = fetch._AddressPinCache()
+        key = ("resolver-waiters-error.example", 443)
+        first_started = Event()
+        second_waiting = Event()
+        release_first = Event()
+        errors = {}
+
+        class ObservedLock:
+            def __init__(self):
+                self.lock = Lock()
+                self.guard = Lock()
+                self.attempts = 0
+
+            def __enter__(self):
+                with self.guard:
+                    self.attempts += 1
+                    if self.attempts == 2:
+                        second_waiting.set()
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *_args):
+                self.lock.release()
+
+        cache._key_locks[key] = ObservedLock()
+
+        def call(label, resolver):
+            try:
+                cache.get_or_resolve(key, resolver)
+            except BaseException as exc:
+                errors[label] = exc
+
+        def first_resolver():
+            first_started.set()
+            release_first.wait(timeout=2)
+            raise RuntimeError("first resolver failed")
+
+        def second_resolver():
+            raise RuntimeError("second resolver failed")
+
+        first = Thread(target=call, args=("first", first_resolver))
+        second = Thread(target=call, args=("second", second_resolver))
+        first.start()
+        self.assertTrue(first_started.wait(timeout=2))
+        second.start()
+        self.assertTrue(second_waiting.wait(timeout=2))
+        release_first.set()
+        first.join(timeout=2)
+        second.join(timeout=2)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(set(errors), {"first", "second"})
+        self.assertNotIn(key, cache._key_locks)
+        self.assertNotIn(key, cache._key_lock_users)
+
+    def test_unexpected_resolver_error_does_not_split_waiters_across_locks(self):
+        cache = fetch._AddressPinCache()
+        key = ("resolver-exception.example", 443)
+        first_started = Event()
+        second_waiting = Event()
+        second_resolver_started = Event()
+        third_waiting = Event()
+        third_resolver_started = Event()
+        fail_first = Event()
+        finish_second = Event()
+        results = {}
+        errors = {}
+
+        class ObservedLock:
+            def __init__(self):
+                self.lock = Lock()
+                self.guard = Lock()
+                self.attempts = 0
+
+            def __enter__(self):
+                with self.guard:
+                    self.attempts += 1
+                    attempt = self.attempts
+                if attempt == 2:
+                    second_waiting.set()
+                elif attempt == 3:
+                    third_waiting.set()
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *_args):
+                self.lock.release()
+
+        shared_lock = ObservedLock()
+        cache._key_locks[key] = shared_lock
+
+        def call(label, resolver):
+            try:
+                results[label] = cache.get_or_resolve(key, resolver)
+            except BaseException as exc:
+                errors[label] = exc
+
+        def fail_first_resolver():
+            first_started.set()
+            fail_first.wait(timeout=2)
+            raise RuntimeError("unexpected resolver failure")
+
+        resolved = ("93.184.216.34", "")
+
+        def second_resolver():
+            second_resolver_started.set()
+            finish_second.wait(timeout=2)
+            return resolved
+
+        def third_resolver():
+            third_resolver_started.set()
+            return ("93.184.216.35", "")
+
+        first = Thread(target=call, args=("first", fail_first_resolver))
+        second = Thread(target=call, args=("second", second_resolver))
+        third = Thread(target=call, args=("third", third_resolver))
+        first.start()
+        self.assertTrue(first_started.wait(timeout=2))
+        second.start()
+        self.assertTrue(second_waiting.wait(timeout=2))
+        fail_first.set()
+        first.join(timeout=2)
+        self.assertFalse(first.is_alive())
+        self.assertIsInstance(errors.get("first"), RuntimeError)
+        self.assertTrue(second_resolver_started.wait(timeout=2))
+
+        # The first resolver failed while the second caller already held a
+        # reference to the shared lock. A third caller must wait on that same
+        # lock, not create a second resolver path for this host/port.
+        third.start()
+        self.assertTrue(third_waiting.wait(timeout=2))
+        self.assertFalse(third_resolver_started.is_set())
+        finish_second.set()
+        second.join(timeout=2)
+        third.join(timeout=2)
+        self.assertFalse(second.is_alive())
+        self.assertFalse(third.is_alive())
+        self.assertEqual(set(errors), {"first"})
+        self.assertEqual(results, {"second": resolved, "third": resolved})
+        self.assertEqual(cache._entries[key], resolved)
+        self.assertNotIn(key, cache._key_locks)
 
     def test_unscoped_helper_lookups_do_not_reuse_dns_pins(self):
         token = fetch._ACTIVE_ADDRESS_PIN_CACHE.set(None)

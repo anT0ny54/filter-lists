@@ -166,6 +166,72 @@ anomaly_detection:
         self.assertEqual(canonical_url("https://ς.gr/list.txt"), "https://xn--3xa.gr/list.txt")
         self.assertEqual(canonical_url("https://ｅｘａｍｐｌｅ.com/list.txt"), "https://example.com/list.txt")
 
+    def test_valid_url_rejects_bracketed_non_ipv6_authorities(self):
+        for url in (
+            "https://[v1.foo]/list.txt",
+            "https://[example.com]/list.txt",
+            "https://[127.0.0.1]/list.txt",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(config_module.valid_url(url))
+                with self.assertRaisesRegex(ValueError, "invalid URL"):
+                    canonical_url(url)
+
+    def test_valid_url_rejects_malformed_ascii_dns_names(self):
+        for host in (
+            "a..example",
+            "xn--.example",
+            "-leading.example",
+            "trailing-.example",
+            "under_score.example",
+        ):
+            url = f"https://{host}/list.txt"
+            with self.subTest(host=host):
+                self.assertFalse(valid_url(url))
+                with self.assertRaisesRegex(ValueError, "invalid URL"):
+                    canonical_url(url)
+
+    def test_valid_url_preserves_valid_ascii_hosts(self):
+        for url in (
+            "https://example.com./list.txt",
+            "https://127.0.0.1/list.txt",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(valid_url(url))
+                self.assertEqual(canonical_url(url), url)
+
+    def test_valid_url_rejects_non_string_values(self):
+        for value in (None, 1, b"https://example.com/list.txt"):
+            with self.subTest(value=value):
+                self.assertFalse(config_module.valid_url(value))
+
+    def test_canonical_url_compresses_ipv6_literals(self):
+        self.assertEqual(
+            canonical_url("HTTPS://[2001:0DB8:0000:0000:0000:0000:0000:0001]:443/list.txt"),
+            "https://[2001:db8::1]/list.txt",
+        )
+        self.assertEqual(
+            canonical_url("https://[2001:db8::1]/list.txt"),
+            "https://[2001:db8::1]/list.txt",
+        )
+
+    def test_duplicate_source_ipv6_urls_are_checked_after_address_compression(self):
+        setup_config_root(self, config_module, sources_yaml="""sources:
+  - name: first
+    url: https://[2001:0db8:0:0::1]/list.txt
+    enabled: true
+  - name: second
+    url: https://[2001:db8::1]/list.txt
+    enabled: true
+""", policies_yaml="""limits: {}
+source_health: {}
+history: {}
+anomaly_detection:
+  enabled: false
+""")
+        with self.assertRaisesRegex(ValueError, "duplicate canonical URL"):
+            config_module.load_config()
+
     def test_canonical_url_normalizes_literal_dot_segments_like_curl(self):
         cases = {
             "https://example.com/a/../b": "https://example.com/b",

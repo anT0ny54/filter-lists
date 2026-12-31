@@ -52,36 +52,33 @@ class EngineSeparatorReasonTests(unittest.TestCase):
 
 
 class DnsResolutionErrorTests(unittest.TestCase):
-    """getaddrinfo raises UnicodeError for labels it cannot encode; that is a
-    failed resolution, not an exception escaping the fetcher."""
+    """Unexpected resolver ValueErrors are normal fetch failures, not crashes."""
 
-    BAD_HOSTS = (
-        "https://a..example/list.txt",
-        "https://" + "x" * 70 + ".example/list.txt",
-    )
+    URL = "https://example.com/list.txt"
 
-    def test_unencodable_host_is_a_resolution_failure(self):
-        for url in self.BAD_HOSTS:
-            with self.subTest(url=url[:40]):
-                address, reason = fetch._public_address_for_url(url)
-                self.assertIsNone(address)
-                self.assertTrue(reason.startswith("dns-resolution-failed"), reason)
+    def test_resolver_value_error_is_a_resolution_failure(self):
+        with mock.patch.object(fetch.socket, "getaddrinfo", side_effect=ValueError("bad resolver input")):
+            address, reason = fetch._public_address_for_url(self.URL)
+        self.assertIsNone(address)
+        self.assertTrue(reason.startswith("dns-resolution-failed"), reason)
 
-    def test_unencodable_host_is_a_resolution_failure_with_a_pin_cache(self):
+    def test_resolver_value_error_is_a_resolution_failure_with_a_pin_cache(self):
         token = fetch._ACTIVE_ADDRESS_PIN_CACHE.set(fetch._AddressPinCache())
         try:
-            address, reason = fetch._public_address_for_url(self.BAD_HOSTS[0])
+            with mock.patch.object(fetch.socket, "getaddrinfo", side_effect=ValueError("bad resolver input")):
+                address, reason = fetch._public_address_for_url(self.URL)
         finally:
             fetch._ACTIVE_ADDRESS_PIN_CACHE.reset(token)
         self.assertIsNone(address)
         self.assertTrue(reason.startswith("dns-resolution-failed"), reason)
 
-    def test_download_returns_the_failure_instead_of_raising(self):
+    def test_download_returns_the_resolution_failure_instead_of_raising(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "source.txt"
             with mock.patch.object(fetch, "_curl_stream_size_limit_status", return_value=(True, "")), \
+                 mock.patch.object(fetch.socket, "getaddrinfo", side_effect=ValueError("bad resolver input")), \
                  mock.patch.object(fetch.subprocess, "run") as run:
-                ok, reason, transferred = fetch.download(self.BAD_HOSTS[0], output, 10, 1024)
+                ok, reason, transferred = fetch.download(self.URL, output, 10, 1024)
         self.assertFalse(ok)
         self.assertTrue(reason.startswith("dns-resolution-failed"), reason)
         self.assertEqual(transferred, 0)
@@ -159,6 +156,24 @@ class SingleOutcomeLoadTests(unittest.TestCase):
             with mock.patch.object(report, "load_outcomes", wraps=report.load_outcomes) as loader:
                 self._write(root, outcomes, root / "history")
             self.assertEqual(loader.call_count, 1)
+
+    def test_write_report_preserves_and_warns_on_unsupported_outcome_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outcomes = root / "source-outcomes.json"
+            unsupported = {
+                "schema": 2,
+                "runs": [{"generated_at": "future", "status": "success", "build_id": "future", "outcomes": {}}],
+                "future_data": {"keep": True},
+            }
+            outcomes.write_text(json.dumps(unsupported), encoding="utf-8")
+
+            with mock.patch("builtins.print") as printer:
+                self._write(root, outcomes, root / "history")
+
+            self.assertEqual(json.loads(outcomes.read_text(encoding="utf-8")), unsupported)
+            printer.assert_called_once()
+            self.assertIn("unsupported source-outcomes schema", printer.call_args.args[0])
 
     def test_write_report_still_records_exactly_one_new_run(self):
         with tempfile.TemporaryDirectory() as tmp:

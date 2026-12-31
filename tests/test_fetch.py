@@ -40,6 +40,9 @@ class FetchSecurityTests(unittest.TestCase):
             "http://[2001:0:a9fe:a9fe::1]/list.txt",
             "http://[2002:a9fe:a9fe::1]/list.txt",
             "http://[::ffff:8.8.8.8]/list.txt",
+            # A scope/zone suffix must not turn an unusual scoped endpoint
+            # into an accepted public-unicast literal.
+            "http://[2606:4700:4700::1111%25lo]/list.txt",
         )
         for url in urls:
             with self.subTest(url=url):
@@ -62,6 +65,129 @@ class FetchSecurityTests(unittest.TestCase):
                 address, reason = fetch._public_address_for_url(f"http://{host}/list.txt")
             self.assertIsNone(address)
             self.assertEqual(reason, "blocked-non-public-address")
+
+    def test_validate_download_detects_html_after_unicode_whitespace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "unicode-whitespace-error-page.txt"
+            path.write_bytes("\u00a0<!doctype html>\n||ads.example^\n".encode("utf-8"))
+
+            ok, reason = validate_download(path, 1024, reject_html_error_pages=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "html-or-error-page")
+
+    def test_validate_download_detects_html_when_unicode_whitespace_crosses_read_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "split-unicode-whitespace-error-page.txt"
+            boundary = 65_536 + 1024 * 1024
+            preamble = b"!" + (b"x" * (boundary - 3)) + b"\n"
+            self.assertEqual(len(preamble), boundary - 1)
+            # Split the two-byte UTF-8 encoding of NO-BREAK SPACE across reads.
+            path.write_bytes(preamble + b"\xc2\xa0<!doctype html>\n||ads.example^\n")
+
+            ok, reason = validate_download(path, 3 * 1024 * 1024, reject_html_error_pages=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "html-or-error-page")
+
+    def test_validate_download_rejects_unicode_whitespace_and_bom_only_files(self):
+        cases = {
+            "non-breaking-space": "\u00a0".encode("utf-8") * 12,
+            "em-space": "\u2003".encode("utf-8") * 8,
+            "bom-only": b"\xef\xbb\xbf" * 8,
+            "mixed-whitespace-and-bom": (" \ufeff\u00a0\u2003".encode("utf-8") * 3),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in cases.items():
+                with self.subTest(name=name):
+                    path = Path(tmp) / f"{name}.txt"
+                    path.write_bytes(content)
+                    for reject_html in (True, False):
+                        with self.subTest(reject_html=reject_html):
+                            self.assertEqual(
+                                validate_download(
+                                    path, 1024, reject_html_error_pages=reject_html
+                                ),
+                                (False, "empty"),
+                            )
+
+    def test_validate_download_tracks_split_unicode_whitespace_when_checking_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "split-unicode-whitespace-only.txt"
+            # End the 64 KiB sample with the first byte of NO-BREAK SPACE;
+            # complete the code point in the first 1 MiB streaming read.
+            sample = (b" " * (65_536 - 1)) + b"\xc2"
+            self.assertEqual(len(sample), 65_536)
+            path.write_bytes(sample + b"\xa0" + (b" " * (1024 * 1024 + 32)))
+
+            ok, reason = validate_download(path, 2 * 1024 * 1024)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "empty")
+
+    def test_validate_download_accepts_content_after_split_unicode_whitespace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "content-after-split-unicode-whitespace.txt"
+            sample = (b" " * (65_536 - 1)) + b"\xc2"
+            path.write_bytes(sample + b"\xa0||example.com^\n")
+
+            ok, reason = validate_download(path, 1024 * 1024)
+
+        self.assertTrue(ok)
+        self.assertEqual(reason, "")
+
+    def test_validate_download_detects_html_after_cr_only_comment_preamble(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cr-only-error-page.txt"
+            path.write_bytes(
+                b"! benign preamble\r"
+                + (b"! filler comment\r" * 128)
+                + b"<!doctype html>\r<html>\r<body>\r||ads.example^\r"
+            )
+
+            ok, reason = validate_download(path, 1024 * 1024, reject_html_error_pages=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "html-or-error-page")
+
+    def test_validate_download_detects_html_after_large_comment_preamble(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "long-error-page.txt"
+            path.write_bytes(
+                b"! benign preamble\n"
+                + (b"! filler comment\n" * 12_000)
+                + b"<!doctype html>\n<html>\n<body>\n||ads.example^\n"
+            )
+
+            ok, reason = validate_download(path, 3 * 1024 * 1024, reject_html_error_pages=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "html-or-error-page")
+
+    def test_validate_download_resumes_html_scan_after_long_line_crosses_read_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "long-line-error-page.txt"
+            path.write_bytes(
+                b"! " + (b"x" * (1024 * 1024 + 20_000))
+                + b"\n<!doctype html>\n<html>\n||ads.example^\n"
+            )
+
+            ok, reason = validate_download(path, 3 * 1024 * 1024, reject_html_error_pages=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "html-or-error-page")
+
+    def test_validate_download_detects_html_marker_split_across_read_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "split-marker-error-page.txt"
+            marker_offset = 65_536 + 1024 * 1024 - 4
+            preamble = b"!" + (b"x" * (marker_offset - 2)) + b"\n"
+            path.write_bytes(preamble + b"<!doctype html>\n<html>\n||ads.example^\n")
+
+            ok, reason = validate_download(path, 3 * 1024 * 1024, reject_html_error_pages=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(reason, "html-or-error-page")
 
     def test_validate_download_streams_large_file_in_bounded_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
