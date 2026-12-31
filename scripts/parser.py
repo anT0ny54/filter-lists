@@ -38,7 +38,7 @@ def clean_line(line: str) -> str:
     return value
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LineClassification:
     kind: str
     reason: str | None = None

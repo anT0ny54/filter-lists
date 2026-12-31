@@ -35,6 +35,15 @@ EXCELLENT_SUCCESS_RATIO = 0.95
 POOR_CONSECUTIVE_FAILURES = 3
 
 
+def _has_supported_outcomes_schema(data: object) -> bool:
+    """Return whether a JSON outcomes document uses this builder's schema."""
+    return (
+        isinstance(data, dict)
+        and type(data.get("schema")) is int
+        and data.get("schema") == OUTCOMES_SCHEMA
+    )
+
+
 def _utc_timestamp(timestamp: object) -> datetime | None:
     """Parse an ISO timestamp and normalize it to UTC, or return ``None``."""
     value = str(timestamp or "")
@@ -94,9 +103,27 @@ def _entry(generated_at: str, status: str, build_id: str, results: list[dict]) -
         "outcomes": {
             item["url"]: item.get("status") == "ok"
             for item in results
-            if isinstance(item, dict) and isinstance(item.get("url"), str) and item["url"]
+            if isinstance(item, dict) and isinstance(item.get("url"), str) and item["url"].strip()
         },
     }
+
+
+def _valid_outcome_run(run: object) -> dict | None:
+    """Copy a stored run while discarding malformed URL/outcome values.
+
+    The persisted schema uses booleans. Coercing arbitrary JSON values with
+    ``bool()`` would treat strings such as ``"false"`` and integers such as
+    ``1`` as successful fetches, inflating source-reputation scores.
+    """
+    if not isinstance(run, dict) or not isinstance(run.get("outcomes"), dict):
+        return None
+    clean = dict(run)
+    clean["outcomes"] = {
+        url: outcome
+        for url, outcome in run["outcomes"].items()
+        if isinstance(url, str) and url.strip() and isinstance(outcome, bool)
+    }
+    return clean
 
 
 def _write_json_atomic(path: Path, payload: dict) -> None:
@@ -116,15 +143,15 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
 def load_outcomes(outcomes_path: Path | None, history_dir: Path | None = None) -> list[dict]:
     """Load stored run outcomes, bootstrapping from successful history once.
 
-    When the outcomes file does not exist yet (first run after upgrading), the
+    When the outcomes file is missing or uses an unsupported schema, the
     retained successful reports seed the history so reputation is not reset.
     """
     if outcomes_path is not None and outcomes_path.is_file():
         try:
             data = json.loads(outcomes_path.read_text(encoding="utf-8"))
-            runs = data.get("runs") if isinstance(data, dict) else None
+            runs = data.get("runs") if _has_supported_outcomes_schema(data) else None
             if isinstance(runs, list):
-                return [r for r in runs if isinstance(r, dict) and isinstance(r.get("outcomes"), dict)]
+                return [clean for run in runs if (clean := _valid_outcome_run(run)) is not None]
             # Valid JSON is not necessarily a valid outcomes document. Treat a
             # malformed container like a missing file and bootstrap from the
             # retained successful reports below instead of crashing on it.
@@ -162,7 +189,8 @@ def _compact_daily_runs(runs: list[dict]) -> list[dict]:
     Entries without a usable ISO date are retained separately rather than all
     being accidentally merged into one undated bucket.
     """
-    ordered = sorted(runs, key=_run_sort_key)
+    valid_runs = [clean for run in runs if (clean := _valid_outcome_run(run)) is not None]
+    ordered = sorted(valid_runs, key=_run_sort_key)
     compacted: list[dict] = []
     by_day: dict[str, int] = {}
     for run in ordered:
@@ -197,7 +225,7 @@ def record_outcomes(
     build_id: str,
     results: list[dict],
     runs: list[dict] | None = None,
-) -> None:
+) -> bool:
     """Append this run's per-source outcomes (successful or failed) atomically.
 
     Reputation counts one observation per source per UTC day, so consecutive
@@ -206,8 +234,21 @@ def record_outcomes(
     failure is never hidden by a later same-day success) and the entry keeps
     the newest run's identity, so set_outcome_status() can still find it by
     the report's generated_at. `runs` may carry outcomes already loaded for
-    this build (see load_outcomes); it is not modified.
+    this build (see load_outcomes); it is not modified. Documents that declare
+    an unsupported schema are preserved rather than overwritten. Return
+    ``False`` when such a document prevents a safe write.
     """
+    if outcomes_path.is_file():
+        try:
+            existing = json.loads(outcomes_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing = None
+        if (
+            isinstance(existing, dict)
+            and "schema" in existing
+            and not _has_supported_outcomes_schema(existing)
+        ):
+            return False
     runs = list(load_outcomes(outcomes_path, history_dir) if runs is None else runs)
     runs.append(_entry(generated_at, status, build_id, results))
     # Also normalize pre-existing files written before daily compaction was
@@ -216,6 +257,7 @@ def record_outcomes(
     runs = _compact_daily_runs(runs)[-MAX_STORED_RUNS:]
     outcomes_path.parent.mkdir(parents=True, exist_ok=True)
     _write_json_atomic(outcomes_path, {"schema": OUTCOMES_SCHEMA, "runs": runs})
+    return True
 
 
 def set_outcome_status(outcomes_path: Path, generated_at: str, status: str) -> bool:
@@ -232,7 +274,9 @@ def set_outcome_status(outcomes_path: Path, generated_at: str, status: str) -> b
         data = json.loads(outcomes_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    runs = data.get("runs") if isinstance(data, dict) else None
+    if not _has_supported_outcomes_schema(data):
+        return False
+    runs = data.get("runs")
     if not isinstance(runs, list):
         return False
     changed = False
@@ -265,7 +309,7 @@ def build_source_reputation(
         if outcomes_path is None:
             outcomes_path = default_outcomes_path(history_dir)
         runs = load_outcomes(outcomes_path, history_dir)
-    runs = list(runs)
+    runs = [clean for run in runs if (clean := _valid_outcome_run(run)) is not None]
     now = generated_at or datetime.now(timezone.utc).isoformat()
     runs.append(_entry(now, "current", "", current_results))
     runs.sort(key=_run_sort_key)

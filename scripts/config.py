@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import math
 import unicodedata
 from dataclasses import dataclass, field
@@ -25,9 +26,10 @@ CUSTOM_RULES = ROOT / "custom-rules.txt"
 
 @lru_cache(maxsize=4096)
 def _idna_ascii_hostname(hostname: str) -> str:
-    """Return a standards-based ASCII form for a Unicode DNS hostname.
+    """Validate a DNS hostname and return its standards-based ASCII form.
 
-    Use UTS #46 non-transitional processing with STD3 rules. Python's built-in
+    Apply UTS #46 non-transitional processing with STD3 rules to both ASCII
+    and Unicode names. Python's built-in
     ``idna`` codec implements the older IDNA 2003 mapping, which can silently
     redirect names such as ``faß.de`` to ``fass.de`` and discard contextual
     joiners. The third-party ``idna`` package validates those labels using
@@ -41,7 +43,7 @@ def _idna_ascii_hostname(hostname: str) -> str:
             std3_rules=True,
         ).decode("ascii").lower()
     except idna.IDNAError as exc:
-        raise ValueError(f"invalid internationalized hostname: {exc}") from exc
+        raise ValueError(f"invalid DNS hostname: {exc}") from exc
 
 
 # Single source of truth for the builder version. merge.py, report.py,
@@ -233,14 +235,19 @@ def canonical_url(url: str) -> str:
     if not isinstance(url, str) or not valid_url(url):
         raise ValueError("invalid URL")
     p = urlsplit(url)
-    scheme = p.scheme.lower()
-    hostname = p.hostname.lower() if p.hostname else ""
-    if ":" not in hostname and not hostname.isascii():
-        # curl expects DNS names in ASCII IDNA form. Keep UTS #46 processing
-        # non-transitional so the validated host, DNS lookup, and curl pin all
-        # refer to the same modern IDN rather than an IDNA 2003 alias.
-        # IPv6 literals contain colons and are handled by the bracket path.
-        hostname = _idna_ascii_hostname(hostname)
+    # urlsplit() already lowercases both the scheme and the hostname.
+    scheme = p.scheme
+    hostname = p.hostname or ""
+    try:
+        # Different textual IP spellings identify the same endpoint. Compress
+        # literals before de-duplication so IPv6 aliases share one URL identity.
+        hostname = ipaddress.ip_address(hostname).compressed
+    except ValueError:
+        if not hostname.isascii():
+            # curl expects DNS names in ASCII IDNA form. Keep UTS #46 processing
+            # non-transitional so the resolver, DNS lookup, and curl pin use the
+            # same modern IDN rather than an IDNA 2003 alias.
+            hostname = _idna_ascii_hostname(hostname)
     # Do not silently erase an invalid explicit port. `urlsplit().port`
     # raises ValueError for non-numeric or out-of-range ports; callers must
     # reject that URL rather than canonicalizing it to a different endpoint.
@@ -255,6 +262,8 @@ def canonical_url(url: str) -> str:
 
 def valid_url(url: str) -> bool:
     try:
+        if not isinstance(url, str):
+            return False
         # urlsplit() strips or normalizes some ASCII controls on modern
         # Python versions. Reject controls and whitespace before parsing so
         # the accepted URL is exactly the URL that will be fetched/logged.
@@ -263,10 +272,23 @@ def valid_url(url: str) -> bool:
         p = urlsplit(url)
         if p.scheme not in {"http", "https"} or not p.netloc or not p.hostname:
             return False
-        if ":" not in p.hostname and not p.hostname.isascii():
-            # Reject invalid U-labels here. Passing them through to
-            # getaddrinfo() would let the platform's older IDNA codec silently
-            # map some contextual characters to a different ASCII hostname.
+        # urllib.parse accepts bracketed IPvFuture and even bracketed reg-name
+        # text as hostnames. The builder supports IPv4, IPv6, and DNS names,
+        # not those alternative authority forms; accepting them would let
+        # canonical_url() strip the brackets and silently change the target.
+        if p.netloc.startswith("["):
+            try:
+                ipaddress.IPv6Address(p.hostname)
+            except ValueError:
+                return False
+        if ":" not in p.hostname:
+            # Validate ASCII labels too, not only Unicode U-labels. Skipping
+            # IDNA/STD3 checks for ASCII input admitted malformed DNS names
+            # such as empty labels, malformed A-labels, and leading/trailing
+            # hyphens, deferring a configuration error until DNS resolution.
+            # The encoder leaves valid ASCII names (including IPv4 text and a
+            # terminal root dot) unchanged while enforcing the same label
+            # grammar for every DNS hostname.
             _idna_ascii_hostname(p.hostname)
         # Source/redirect URLs are written to logs and reports. Reject
         # userinfo so credentials can never be accidentally exposed there.

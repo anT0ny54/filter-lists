@@ -176,21 +176,24 @@ def valid_network_pattern(pattern: str) -> bool:
         return False
     # ABP allows an unescaped `|` only as a start/end anchor (`|` or `||` at
     # the beginning, `|` at the end). Escaped pipes are literal pattern data.
-    unescaped_pipes: list[int] = []
-    escaped = False
-    for index, char in enumerate(pattern):
-        if char == "|" and not escaped:
-            unescaped_pipes.append(index)
-        escaped = char == "\\" and not escaped
-    allowed_pipes: set[int] = set()
-    if pattern.startswith("||"):
-        allowed_pipes.update((0, 1))
-    elif pattern.startswith("|"):
-        allowed_pipes.add(0)
-    if pattern.endswith("|"):
-        allowed_pipes.add(len(pattern) - 1)
-    if any(index not in allowed_pipes for index in unescaped_pipes):
-        return False
+    # Most patterns contain no pipe at all; the per-character scan below is
+    # only needed when one is present (an empty result is trivially valid).
+    if "|" in pattern:
+        unescaped_pipes: list[int] = []
+        escaped = False
+        for index, char in enumerate(pattern):
+            if char == "|" and not escaped:
+                unescaped_pipes.append(index)
+            escaped = char == "\\" and not escaped
+        allowed_pipes: set[int] = set()
+        if pattern.startswith("||"):
+            allowed_pipes.update((0, 1))
+        elif pattern.startswith("|"):
+            allowed_pipes.add(0)
+        if pattern.endswith("|"):
+            allowed_pipes.add(len(pattern) - 1)
+        if any(index not in allowed_pipes for index in unescaped_pipes):
+            return False
     # An exception marker is parsed outside this function. No bare @@ here.
     if pattern.startswith("@@"):
         return False
@@ -263,14 +266,22 @@ def split_options(rule: str) -> tuple[str, list[str]]:
     if "$" not in rule:
         return rule, []
     positions = []
-    escaped = False
-    for i, char in enumerate(rule):
-        if char == "\\" and not escaped:
-            escaped = True
-            continue
-        if char == "$" and not escaped:
-            positions.append(i)
+    if "\\" not in rule:
+        # Without a backslash no `$` can be escaped, so every dollar counts.
+        # str.find keeps this scan in C instead of a per-character loop.
+        index = rule.find("$")
+        while index != -1:
+            positions.append(index)
+            index = rule.find("$", index + 1)
+    else:
         escaped = False
+        for i, char in enumerate(rule):
+            if char == "\\" and not escaped:
+                escaped = True
+                continue
+            if char == "$" and not escaped:
+                positions.append(i)
+            escaped = False
     if not positions:
         return rule, []
     pattern_start = 2 if rule.startswith("@@/") else 0

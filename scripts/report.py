@@ -283,9 +283,9 @@ def write_report(path: Path, *, source_stats: dict, rule_stats: dict, elapsed_se
     history_dir = history_dir or path.parent / "history"
     outcomes_path = outcomes_path or default_outcomes_path(history_dir)
     generated_at = datetime.now(timezone.utc).isoformat()
-    # Read the outcome history once: the reputation below and the record
-    # written after the report both need it, and each read used to parse the
-    # outcomes file (and bootstrap from history on a first run) separately.
+    # Load outcome history once for reputation and persistence. The recorder
+    # receives these preloaded runs, and performs only a schema guard before
+    # writing so a newer outcomes format cannot be overwritten mid-build.
     outcome_runs = load_outcomes(outcomes_path, history_dir)
     # Outcome history keeps every URL ever seen, so a since-disabled source
     # (AdGuard Annoyances) would still be listed. Report reputation only for
@@ -318,6 +318,16 @@ def write_report(path: Path, *, source_stats: dict, rule_stats: dict, elapsed_se
     # reputation history. This is separate from reports/history/, which only
     # ever holds successful anomaly baselines. Recorded after the reputation
     # above was computed so the current run is not counted twice.
-    record_outcomes(outcomes_path, history_dir=history_dir, generated_at=generated_at, status=status, build_id=build_id, results=results, runs=outcome_runs)
+    outcomes_recorded = record_outcomes(
+        outcomes_path,
+        history_dir=history_dir,
+        generated_at=generated_at,
+        status=status,
+        build_id=build_id,
+        results=results,
+        runs=outcome_runs,
+    )
+    if not outcomes_recorded:
+        print(f"[WARN] Preserving {outcomes_path}: unsupported source-outcomes schema")
     # Returned so callers can use the payload without re-reading the file.
     return payload

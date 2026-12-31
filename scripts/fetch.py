@@ -36,6 +36,10 @@ class _AddressPinCache:
         self._entries: dict[tuple[str, int], tuple[str | None, str]] = {}
         self._guard = Lock()
         self._key_locks: dict[tuple[str, int], Lock] = {}
+        # Includes both the active resolver and callers already queued on its
+        # lock. Keeping the count under _guard lets the final participant
+        # discard the lock safely, even when every resolver attempt raises.
+        self._key_lock_users: dict[tuple[str, int], int] = {}
 
     def get_or_resolve(
         self,
@@ -46,31 +50,35 @@ class _AddressPinCache:
             cached = self._entries.get(key)
             if cached is not None:
                 return cached
-            key_lock = self._key_locks.setdefault(key, Lock())
+            key_lock = self._key_locks.get(key)
+            if key_lock is None:
+                key_lock = Lock()
+                self._key_locks[key] = key_lock
+            self._key_lock_users[key] = self._key_lock_users.get(key, 0) + 1
 
         # Different hosts may resolve in parallel; concurrent requests to the
         # same host share one result, including a cached resolution failure.
-        with key_lock:
-            with self._guard:
-                cached = self._entries.get(key)
-                if cached is not None:
-                    if self._key_locks.get(key) is key_lock:
-                        self._key_locks.pop(key, None)
-                    return cached
-            try:
-                result = resolver()
-            except BaseException:
-                # An unexpected resolver error must not leave a stale per-host
-                # lock behind in the cache's bookkeeping.
+        # Count queued callers before acquiring the lock so an unexpected
+        # resolver exception cannot remove a lock still referenced by waiters.
+        try:
+            with key_lock:
                 with self._guard:
+                    cached = self._entries.get(key)
+                    if cached is not None:
+                        return cached
+                result = resolver()
+                with self._guard:
+                    self._entries[key] = result
+                return result
+        finally:
+            with self._guard:
+                remaining = self._key_lock_users[key] - 1
+                if remaining:
+                    self._key_lock_users[key] = remaining
+                else:
+                    self._key_lock_users.pop(key, None)
                     if self._key_locks.get(key) is key_lock:
                         self._key_locks.pop(key, None)
-                raise
-            with self._guard:
-                self._entries[key] = result
-                if self._key_locks.get(key) is key_lock:
-                    self._key_locks.pop(key, None)
-            return result
 
 
 _ACTIVE_ADDRESS_PIN_CACHE: ContextVar[_AddressPinCache | None] = ContextVar(
@@ -121,15 +129,32 @@ def _curl_stream_size_limit_status() -> tuple[bool, str]:
 
 
 # `\b` keeps `<header`/`<htmlfoo` from matching. The status-line branch needs
-# `[0-9.]+`: with a single-character class `HTTP/1.1 404` never matched, so only
-# HTTP/2-style error bodies were detected. A leading BOM (not `\s`) must not
-# hide the page, hence `[\s\ufeff]*`.
+# `[0-9.]+` so HTTP/1.1 and HTTP/2 error bodies are both recognized. The
+# streaming scanner strips horizontal whitespace and a UTF-8 BOM first, so a
+# bytes regex avoids decoding every line of a large downloaded list.
 HTML_ERROR_PAGE_RE = re.compile(
-    # Keep the prefix horizontal: allowing `\s*` here also consumed newlines,
-    # so multiline search retried from every line start and rescanned the
-    # remaining body (quadratic on whitespace-heavy responses).
-    r"^[ \t\r\f\v\ufeff]*(?:<!doctype\b|<html\b|<head\b|<body\b|HTTP/[0-9.]+\s+[45]\d\d)",
-    re.I | re.M,
+    rb"^(?:<!doctype\b|<html\b|<head\b|<body\b|HTTP/[0-9.]+\s+[45]\d\d)",
+    re.I,
+)
+HTML_LINE_BREAK_RE = re.compile(rb"[\r\n]")
+# UTF-8 encodings of the characters stripped by str.strip()/clean_line(),
+# plus the BOM that clean_line removes explicitly. The same sequence table
+# builds the matcher and its partials, so split multi-byte prefixes can be
+# completed across reads without drifting from the full-match character set.
+_CLEAN_LINE_PREFIX_SEQUENCES = (
+    b"\xc2\x85", b"\xc2\xa0", b"\xe1\x9a\x80",
+    *(b"\xe2\x80" + bytes((value,)) for value in (*range(0x80, 0x8B), 0xA8, 0xA9, 0xAF)),
+    b"\xe2\x81\x9f", b"\xe3\x80\x80", b"\xef\xbb\xbf",
+)
+_CLEAN_LINE_PREFIX_PARTIALS = frozenset(
+    sequence[:index]
+    for sequence in _CLEAN_LINE_PREFIX_SEQUENCES
+    for index in range(1, len(sequence))
+)
+_CLEAN_LINE_PREFIX_RE = re.compile(
+    rb"^(?:[\x09-\x0d\x1c-\x20]|"
+    + b"|".join(re.escape(sequence) for sequence in _CLEAN_LINE_PREFIX_SEQUENCES)
+    + rb")+"
 )
 
 
@@ -156,7 +181,10 @@ def _is_public_unicast(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -
     if not address.is_global or address.is_multicast or address.is_reserved:
         return False
     if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
+        # Zone identifiers are for scoped interfaces, not ordinary public
+        # unicast endpoints. Some runtimes still classify a global address
+        # with a scope suffix as global, so reject the suffix explicitly.
+        if address.scope_id is not None or address.ipv4_mapped is not None:
             return False
         if any(address in network for network in _NON_PUBLIC_IPV6_NETWORKS):
             return False
@@ -564,36 +592,99 @@ def validate_download(
             if reject_html_error_pages is None:
                 reject_html_error_pages = load_rule_policy()["reject_html_error_pages"]
 
-            # Do not equate a whitespace-only *sample* with an empty file.
-            # Large but otherwise valid lists can contain more than 64 KiB of
-            # leading whitespace; scan the remainder before deciding emptiness.
-            has_content = bool(sample.strip())
-            # For a non-whitespace sample, retain its bytes and a bounded
-            # continuation so an HTML marker split at the 64 KiB boundary is
-            # still recognized. For a whitespace-only sample, start the probe
-            # at the first content byte even if the leading whitespace spans
-            # multiple 1 MiB chunks.
-            html_probe = (
-                bytearray(sample) if has_content else bytearray()
-            ) if reject_html_error_pages else None
-            probe_limit = len(sample) + 65536 if has_content else 65536
+            # Match parser.clean_line() when deciding whether a download is
+            # semantically empty. bytes.strip() only recognizes ASCII whitespace
+            # and would accept files made solely of Unicode spaces or UTF-8 BOMs.
+            # Retain at most two trailing bytes while a multi-byte whitespace/BOM
+            # sequence straddles a read boundary; once real content is seen no
+            # further emptiness work is needed.
+            content_prefix = bytearray()
+            has_content = False
+
+            def update_has_content(chunk: bytes) -> None:
+                nonlocal has_content
+                if has_content:
+                    return
+                candidate_source = bytes(content_prefix) + chunk if content_prefix else chunk
+                leading = _CLEAN_LINE_PREFIX_RE.match(candidate_source)
+                remainder = candidate_source[leading.end():] if leading else candidate_source
+                if not remainder:
+                    content_prefix.clear()
+                elif remainder in _CLEAN_LINE_PREFIX_PARTIALS:
+                    content_prefix[:] = remainder
+                else:
+                    content_prefix.clear()
+                    has_content = True
+
+            update_has_content(sample)
+
+            # HTML/error markers can occur after arbitrarily long comment or
+            # whitespace preambles. Keep only a short candidate prefix for the
+            # current line, not an arbitrary prefix of the whole download. The
+            # scan remains bounded to the existing 1 MiB reads and detects a
+            # marker even when its bytes straddle two reads.
+            html_line_prefix = bytearray()
+            html_line_active = reject_html_error_pages
+
+            def contains_html_error_prefix(chunk: bytes) -> bool:
+                nonlocal html_line_active
+                start = 0
+                while start <= len(chunk):
+                    # Text-mode readers elsewhere in the pipeline recognize
+                    # LF, CRLF, and legacy CR-only line endings. Match that
+                    # behavior here so an HTML marker after a CR-only comment
+                    # preamble cannot hide inside what looks like one long line.
+                    line_break_match = HTML_LINE_BREAK_RE.search(chunk, start)
+                    line_break = line_break_match.start() if line_break_match else -1
+                    end = len(chunk) if line_break < 0 else line_break
+                    segment = chunk[start:end]
+                    if html_line_active:
+                        # Keep the raw candidate across reads so a multi-byte
+                        # Unicode whitespace character split at the boundary
+                        # can be recognized as a whole on the next chunk. The
+                        # regex strips only exact UTF-8 whitespace/BOM sequences
+                        # (not arbitrary bytes from those sequences), then the
+                        # retained prefix stays capped at 128 bytes.
+                        candidate_source = (
+                            bytes(html_line_prefix) + segment
+                            if html_line_prefix else segment
+                        )
+                        leading = _CLEAN_LINE_PREFIX_RE.match(candidate_source)
+                        candidate_start = leading.end() if leading else 0
+                        candidate = candidate_source[candidate_start:candidate_start + 128]
+                        if HTML_ERROR_PAGE_RE.match(candidate):
+                            return True
+                        if len(candidate) >= 128:
+                            # All recognized markers are line prefixes. Once
+                            # 128 non-leading bytes have been seen, this line
+                            # cannot become a match and needs no more storage.
+                            html_line_prefix.clear()
+                            html_line_active = False
+                        else:
+                            html_line_prefix[:] = candidate
+                    if line_break < 0:
+                        break
+                    html_line_prefix.clear()
+                    html_line_active = True
+                    start = line_break + 1
+                return False
+
+            if html_line_active and contains_html_error_prefix(sample):
+                return False, "html-or-error-page"
+
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 if b"\x00" in chunk:
                     return False, "binary-data"
-                if not has_content:
-                    first_content = chunk.lstrip()
-                    if first_content:
-                        has_content = True
-                        if html_probe is not None:
-                            html_probe.extend(first_content[:probe_limit])
-                elif html_probe is not None and len(html_probe) < probe_limit:
-                    html_probe.extend(chunk[:probe_limit - len(html_probe)])
+                update_has_content(chunk)
+                if reject_html_error_pages and contains_html_error_prefix(chunk):
+                    return False, "html-or-error-page"
+            # A truncated multi-byte whitespace/BOM prefix is invalid UTF-8,
+            # not an empty character sequence; leave it for strict source decode
+            # to reject as malformed content rather than misclassifying it empty.
+            if not has_content and content_prefix:
+                has_content = True
             if not has_content:
                 return False, "empty"
-            if html_probe is not None and HTML_ERROR_PAGE_RE.search(
-                html_probe.decode("utf-8", errors="ignore")
-            ):
-                return False, "html-or-error-page"
         return True, ""
     except OSError as exc:
         return False, str(exc)
