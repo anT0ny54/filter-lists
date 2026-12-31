@@ -25,27 +25,28 @@ Only the latest release and the most recent modified log are kept here. The form
 - `scripts/fetch.py`: `_AddressPinCache.get_or_resolve` releases its per-host lock if the resolver raises an unexpected exception, instead of leaving a stale entry in the cache's bookkeeping. Ordinary DNS failures were already returned as results and are unaffected.
 - `tests/test_hardening.py`: docstring version reference updated.
 
-### Modified (2026-12-22 review pass 2)
+### Modified (2026-12-31 review pass 18)
 
-No builder, policy, or source version was bumped. Runtime output is unchanged: `filters.txt`, the Build-ID, and the generated reports are identical to the previous build.
+No builder, policy, source-registry, application, or report-schema version was bumped. The generated `filters.txt`, Build-ID, reports, and report history were left unchanged.
 
-#### Changed
+#### Review findings
 
-- `scripts/config.py`: `_idna_ascii_hostname` is memoized with `lru_cache`. Each URL, redirect, and include was re-running UTS #46 processing for hostnames that repeat across a build. The function is pure, so results are unchanged.
-- `scripts/fetch.py`: stdlib imports are ordered alphabetically (`pathlib` before `threading`).
-- `README.md`: the paragraph on marker text in CSS attributes overstated the behavior. A marker inside a selector body after a real separator (`example.com##div[data-x="#$#"]`) is ordinary element hiding. A marker before the first real separator is classified as a snippet and rejected, which changes only the rejection reason text.
-
-#### Fixed
-
-- `tests/test_fetch.py`: the comment above `test_global_budget_queues_sources_instead_of_marking_them_failed` described a budget that does not match the test (it says "1-byte-sized reservations"; the test uses a 256-byte global budget and 64-byte per-request caps).
-- `tests/test_normalize.py`: missing blank line before `test_c1_unicode_controls_are_rejected_in_all_rule_shapes`.
+- Reconstructed the exact requested merge by applying the original `filter-lists-main/` archive and overlays from passes 10, 13, 15, and 17 inside the project root. Read every file in the resulting 72-file tree in full before judgment (**7,789,730 bytes / 174,460 text lines**).
+- Re-ran the full pytest and unittest suites on that exact merged tree: **389 tests passed** in each runner (pytest also reports **354 subtests passed**).
+- Rechecked the pass 15 DNS-hostname validation across URL parsing and canonicalization. UTS #46 non-transitional IDNA with STD3 rules rejects malformed ASCII labels and A-labels before DNS resolution, while valid IPv4, IPv6, IDN, and terminal-dot hostnames remain supported. Legacy numeric IPv4 spellings that resolve to loopback were also confirmed to be rejected by the public-address gate.
+- Rechecked streaming download validation from passes 10 and 13: LF/CRLF/CR-only line endings, Unicode whitespace and BOM prefixes, split multibyte sequences, long preambles, HTML/error-page rejection, semantically empty payloads, and bounded-memory scanning. The byte-prefix matcher was independently compared against Python's full Unicode whitespace set plus U+FEFF over all **1,112,064 Unicode scalar values**, with zero mismatches.
+- Rechecked DNS pinning and SSRF protections, URL canonicalization, redirect/retry/byte-budget handling, include traversal, unsupported source-outcome schema preservation, report persistence, and build/publish workflows. No additional reproducible production-code defect or safely removable dead code was identified.
+- The production AST/import review found no unused production imports, duplicate top-level definitions within a module, or unreferenced private production definitions. No merge-conflict markers were found. All 13 report/history JSON documents parse, all five repository YAML/workflow documents parse, and the 32 enabled URLs in `sources.txt` match the canonical `sources.yaml` registry in order.
+- No further production-code change or safe production optimization was justified. Production sources, tests, generated filters, Build-ID, and report history therefore remain unchanged; only `README.md` and this latest modified log were updated.
 
 #### Verification
 
-- Full review of all 72 repository files: every script, workflow, configuration file, document, and test module was read. The 6.5 MB `filters.txt` and the report JSON files were checked programmatically, not line by line.
-- AST scan for unused imports and unreferenced top-level definitions: none.
-- Production-reference scan for every top-level symbol in `scripts/`: none unused.
-- `unittest discover`: 368 tests. The 3 `test_publish.py` hook cases fail in sandboxes that ignore git hooks (see README); the other 365 pass.
-- `scripts/validate.py filters.txt`: 144,305 accepted rules, 0 errors.
-- Probes: about 50 network and cosmetic rule shapes confirmed that accepted rules are idempotent and that rejection reasons match the documented grammar. Source-reputation same-day compaction and UTC-offset ordering behave as documented.
-- Known limitation, not changed: cosmetic separator classification uses the leftmost marker, so a marker placed before the first real separator changes only the rejection reason.
+- `python -m pytest -q`: **389 passed, 354 subtests passed**.
+- `python -m unittest discover -s tests -p 'test_*.py'`: **389 tests passed**.
+- `python -m compileall -q scripts tests` and `bash -n scripts/*.sh`: passed.
+- `python scripts/validate.py filters.txt`: **146,073 accepted rules, 0 errors**.
+- YAML syntax validation passed for policies, source registry, and all workflow files; all 13 report/history JSON documents parse.
+- The 32 enabled URLs in `sources.txt` match the canonical `sources.yaml` registry in order.
+- `python scripts/benchmark.py --input filters.txt --multiplier 1 --repeats 3`: normalization median **1.068 s** (**136,769 lines/s**) and merge median **1.672 s** (**87,370 lines/s**). Timings are machine-specific, not performance thresholds.
+- The exhaustive Unicode prefix comparison checked **1,112,064 scalar values** with no mismatches; legacy numeric loopback host forms were blocked.
+- `python scripts/differential.py` was not run because `FILTER_ENGINE_CMD` is not configured. `pyflakes`, `ruff`, and `shellcheck` were unavailable and were not run.
